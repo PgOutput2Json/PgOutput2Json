@@ -155,42 +155,10 @@ namespace PgOutput2Json.MongoDb
         /// </summary>
         public static BulkWriteModel? Upsert(string collectionName, IReadOnlyList<ColumnInfo> columns, JsonElement[]? keyElement, JsonElement[] rowElement, TimeZoneInfo timestampTimeZone)
         {
-            var filter = new BsonDocument();
-
             // an update of the key has the old key, and finds the document by it
-            if (keyElement != null)
-            {
-                var keyIndex = 0;
+            var filter = KeyFilter(columns, keyElement ?? rowElement, keyElement != null, timestampTimeZone);
 
-                for (var i = 0; i < columns.Count; i++)
-                {
-                    if (!columns[i].IsKey) continue;
-
-                    filter[columns[i].Name] = GetColumnValue(keyElement[keyIndex++], columns[i], timestampTimeZone);
-                }
-            }
-
-            var hasFilter = filter.ElementCount > 0;
-
-            var document = new BsonDocument();
-            var hasToast = false;
-
-            for (var i = 0; i < columns.Count; i++)
-            {
-                var column = columns[i];
-                var value = rowElement[i];
-
-                // the key is in the filter even when it is a large value that was not sent: never an empty filter
-                if (column.IsKey && !hasFilter) filter[column.Name] = GetColumnValue(value, column, timestampTimeZone);
-
-                if (value.ValueKind == JsonValueKind.String && value.ValueEquals(ToastValue))
-                {
-                    hasToast = true;
-                    continue; // unchanged, so not sent
-                }
-
-                document[column.Name] = GetColumnValue(value, column, timestampTimeZone);
-            }
+            var document = Document(columns, rowElement, timestampTimeZone, out var hasToast);
 
             if (document.ElementCount == 0) return null;
 
@@ -199,10 +167,43 @@ namespace PgOutput2Json.MongoDb
                 : new BulkWriteReplaceOneModel<BsonDocument>(collectionName, filter, document, isUpsert: true);
         }
 
-        public static BulkWriteDeleteOneModel<BsonDocument>? Delete(string collectionName, IReadOnlyList<ColumnInfo> columns, JsonElement[]? keyElement, TimeZoneInfo timestampTimeZone)
+        /// <summary>
+        /// True if an update moved the row to another key: the old key (k) is not the key of the new row. A key column
+        /// whose value the update did not send (a large value, unchanged) gets its value from the old key in the row,
+        /// so the row has its whole key.
+        /// </summary>
+        public static bool IsKeyChange(IReadOnlyList<ColumnInfo> columns, JsonElement[] keyElement, JsonElement[] rowElement)
         {
-            if (keyElement == null) return null;
+            var changed = false;
+            var keyIndex = 0;
 
+            for (var i = 0; i < columns.Count; i++)
+            {
+                if (!columns[i].IsKey) continue;
+
+                if (keyIndex >= keyElement.Length) return false;
+
+                if (IsToast(rowElement[i]))
+                {
+                    rowElement[i] = keyElement[keyIndex];
+                }
+                else if (rowElement[i].GetRawText() != keyElement[keyIndex].GetRawText())
+                {
+                    changed = true;
+                }
+
+                keyIndex++;
+            }
+
+            return changed;
+        }
+
+        /// <summary>
+        /// The filter of a document by its key: the values of the key columns, from an old key (k, the key columns only)
+        /// or from a row.
+        /// </summary>
+        public static BsonDocument KeyFilter(IReadOnlyList<ColumnInfo> columns, JsonElement[] values, bool isKeyRow, TimeZoneInfo timestampTimeZone)
+        {
             var filter = new BsonDocument();
 
             var keyIndex = 0;
@@ -211,10 +212,45 @@ namespace PgOutput2Json.MongoDb
             {
                 if (!columns[i].IsKey) continue;
 
-                filter[columns[i].Name] = GetColumnValue(keyElement[keyIndex++], columns[i], timestampTimeZone);
+                // the key is in the filter even when it is a large value that was not sent: never an empty filter
+                filter[columns[i].Name] = GetColumnValue(values[isKeyRow ? keyIndex : i], columns[i], timestampTimeZone);
+
+                keyIndex++;
             }
 
-            return new BulkWriteDeleteOneModel<BsonDocument>(collectionName, filter);
+            return filter;
+        }
+
+        /// <summary>
+        /// The document of a row, without the large values that an update did not change (TOAST).
+        /// </summary>
+        public static BsonDocument Document(IReadOnlyList<ColumnInfo> columns, JsonElement[] rowElement, TimeZoneInfo timestampTimeZone, out bool hasToast)
+        {
+            var document = new BsonDocument();
+
+            hasToast = false;
+
+            for (var i = 0; i < columns.Count; i++)
+            {
+                if (IsToast(rowElement[i]))
+                {
+                    hasToast = true;
+                    continue; // unchanged, so not sent
+                }
+
+                document[columns[i].Name] = GetColumnValue(rowElement[i], columns[i], timestampTimeZone);
+            }
+
+            return document;
+        }
+
+        private static bool IsToast(JsonElement value) => value.ValueKind == JsonValueKind.String && value.ValueEquals(ToastValue);
+
+        public static BulkWriteDeleteOneModel<BsonDocument>? Delete(string collectionName, IReadOnlyList<ColumnInfo> columns, JsonElement[]? keyElement, TimeZoneInfo timestampTimeZone)
+        {
+            if (keyElement == null) return null;
+
+            return new BulkWriteDeleteOneModel<BsonDocument>(collectionName, KeyFilter(columns, keyElement, isKeyRow: true, timestampTimeZone));
         }
 
         private static BsonValue GetColumnValue(JsonElement valElement, ColumnInfo column, TimeZoneInfo timestampTimeZone)

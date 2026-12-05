@@ -934,47 +934,61 @@ namespace PgOutput2Json.ClickHouse
             // the row to read may still wait for its insert
             await FlushAsync(table, token).ConfigureAwait(false);
 
-            var parameters = new List<KeyValuePair<string, string>>();
-            var conditions = new List<string>();
-
-            keyIndex = 0;
-
-            for (var i = 0; i < table.Columns.Count; i++)
-            {
-                var column = table.Columns[i];
-
-                if (!column.IsKey) continue;
-
-                // the row is still under its old key, if the update changed the key
-                var keyValue = keyElement != null ? keyElement.Value[keyIndex] : rowElement[i];
-
-                var text = keyValue.ValueKind == JsonValueKind.String ? keyValue.GetString()! : keyValue.GetRawText();
-
-                if (column.Kind == ColumnKind.Timestamp && column.DateTime64Type is { } type && _server != null)
-                {
-                    // the moment, as the row has it: the text would be parsed by ClickHouse's rules
-                    conditions.Add($"{column.QuotedName} = fromUnixTimestamp64Micro({{k{keyIndex}:Int64}})");
-                    parameters.Add(new($"k{keyIndex}", RowBinaryValues.GetDateTime64Micros(column, text, type, _server).ToString(System.Globalization.CultureInfo.InvariantCulture)));
-                    keyIndex++;
-                    continue;
-                }
-
-                if (column.Kind is ColumnKind.Date or ColumnKind.Timestamp) text = Clamp(column.Kind, text);
-
-                conditions.Add($"{column.QuotedName} = {{k{keyIndex}:{column.Type}}}");
-                parameters.Add(new($"k{keyIndex}", EscapeParameter(text)));
-
-                keyIndex++;
-            }
-
-            // the latest version, unless it is a delete: without FINAL, which a MergeTree table does not have
             var columns = string.Join(", ", missing.Select(i => table.Columns[i].QuotedName));
 
-            var query = $"SELECT {columns} FROM (SELECT {columns}, {ClickHouseTable.DeletedColumn} FROM {table.QuotedName} " +
-                        $"WHERE {string.Join(" AND ", conditions)} ORDER BY {ClickHouseTable.VersionColumn} DESC LIMIT 1) " +
-                        $"WHERE {ClickHouseTable.DeletedColumn} = 0 FORMAT JSONCompactEachRow";
+            // the row is still under its old key, if the update changed the key
+            var result = await ReadRowAsync(byOldKey: keyElement != null).ConfigureAwait(false);
 
-            var result = await _client.ExecuteAsync(query, null, parameters, token).ConfigureAwait(false);
+            // Not there: a replay (a table sync streams again what it published before a restart) can find the row
+            // under its new key already, written by a later copy, and then it keeps its own value.
+            if (string.IsNullOrWhiteSpace(result) && keyElement != null && !IsSameKey(table, keyElement.Value, rowElement))
+            {
+                result = await ReadRowAsync(byOldKey: false).ConfigureAwait(false);
+            }
+
+            // the values of the missing columns in the latest version of the row, by its old key or by its new one
+            async Task<string> ReadRowAsync(bool byOldKey)
+            {
+                var parameters = new List<KeyValuePair<string, string>>();
+                var conditions = new List<string>();
+
+                var keyIndex = 0;
+
+                for (var i = 0; i < table.Columns.Count; i++)
+                {
+                    var column = table.Columns[i];
+
+                    if (!column.IsKey) continue;
+
+                    // a key column the update did not send has its value in the old key
+                    var keyValue = keyElement != null && (byOldKey || IsUnchanged(rowElement[i])) ? keyElement.Value[keyIndex] : rowElement[i];
+
+                    var text = keyValue.ValueKind == JsonValueKind.String ? keyValue.GetString()! : keyValue.GetRawText();
+
+                    if (column.Kind == ColumnKind.Timestamp && column.DateTime64Type is { } type && _server != null)
+                    {
+                        // the moment, as the row has it: the text would be parsed by ClickHouse's rules
+                        conditions.Add($"{column.QuotedName} = fromUnixTimestamp64Micro({{k{keyIndex}:Int64}})");
+                        parameters.Add(new($"k{keyIndex}", RowBinaryValues.GetDateTime64Micros(column, text, type, _server).ToString(System.Globalization.CultureInfo.InvariantCulture)));
+                        keyIndex++;
+                        continue;
+                    }
+
+                    if (column.Kind is ColumnKind.Date or ColumnKind.Timestamp) text = Clamp(column.Kind, text);
+
+                    conditions.Add($"{column.QuotedName} = {{k{keyIndex}:{column.Type}}}");
+                    parameters.Add(new($"k{keyIndex}", EscapeParameter(text)));
+
+                    keyIndex++;
+                }
+
+                // the latest version, unless it is a delete: without FINAL, which a MergeTree table does not have
+                var query = $"SELECT {columns} FROM (SELECT {columns}, {ClickHouseTable.DeletedColumn} FROM {table.QuotedName} " +
+                            $"WHERE {string.Join(" AND ", conditions)} ORDER BY {ClickHouseTable.VersionColumn} DESC LIMIT 1) " +
+                            $"WHERE {ClickHouseTable.DeletedColumn} = 0 FORMAT JSONCompactEachRow";
+
+                return await _client.ExecuteAsync(query, null, parameters, token).ConfigureAwait(false);
+            }
 
             if (string.IsNullOrWhiteSpace(result))
             {
