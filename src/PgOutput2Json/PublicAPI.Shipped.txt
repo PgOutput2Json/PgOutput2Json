@@ -196,6 +196,8 @@ PgOutput2Json.RowChangeType.Update = 1 -> PgOutput2Json.RowChangeType
 PgOutput2Json.RowColumn
 PgOutput2Json.RowColumn.IsKey.get -> bool
 PgOutput2Json.RowColumn.IsKey.init -> void
+PgOutput2Json.RowColumn.IsNotNull.get -> bool?
+PgOutput2Json.RowColumn.IsNotNull.init -> void
 PgOutput2Json.RowColumn.IsPartitionKey.get -> bool
 PgOutput2Json.RowColumn.IsPartitionKey.init -> void
 PgOutput2Json.RowColumn.Name.get -> string!
