@@ -124,6 +124,11 @@ namespace PgOutput2Json.ClickHouse
                 throw new Exception($"The row of {table.QuotedName} has {rowLength} values, the schema has {table.Columns.Count} columns");
             }
 
+            if (table.NotNullableColumns.Length > 0 && GetNullsForNotNullable(table, _row.AsSpan(0, rowLength)) is { } nulls)
+            {
+                await AllowNullsAsync(table, nulls, token).ConfigureAwait(false);
+            }
+
             var hasUnchangedValue = HasUnchangedValue(_row.AsSpan(0, rowLength));
 
             var unchanged = hasUnchangedValue
@@ -193,6 +198,11 @@ namespace PgOutput2Json.ClickHouse
             {
                 AppendDelete(table, row.OldValues ?? throw new Exception($"Missing key in a delete of {table.QuotedName}"), version, row.TxFinalLsn, row.MessageNo);
                 return;
+            }
+
+            if (table.NotNullableColumns.Length > 0 && GetNullsForNotNullable(table, values!) is { } nulls)
+            {
+                await AllowNullsAsync(table, nulls, token).ConfigureAwait(false);
             }
 
             if (HasUnchangedValue(values!) || (row.OldValues != null && !IsSameKey(table, row)))
@@ -537,29 +547,42 @@ namespace PgOutput2Json.ClickHouse
                 await _client.ExecuteAsync(table.GetAlterStatement(), null, null, token).ConfigureAwait(false);
             }
 
-            // the types the columns really have: an existing table can have others than the output would create
-            var types = await GetColumnTypesAsync(table, token).ConfigureAwait(false);
-
-            table.UseExistingTypes(types);
-
             // the range of its dates, also for the timestamps the JSON has as numbers
             _server ??= await GetServerInfoAsync(token).ConfigureAwait(false);
 
             if (_server.HasRawDateTimeNumberSetting) table.ReadDateTimeNumbersAsRawValues();
 
-            if (_options.UseRowBinary)
-            {
-                if (table.UseRowBinary(types, _server.TimeZone) is { } column)
-                {
-                    _logger?.LogInformation("The rows of {Table} are sent as JSON: RowBinary does not cover the column {Column}", table.QuotedName, column);
-                }
-            }
+            await UseColumnTypesAsync(table, token).ConfigureAwait(false);
+
+            // the copy knows if a column is still NOT NULL: one that no longer is can have nulls in the copied rows
+            var noLongerNotNull = table.NotNullableColumns.Select(i => table.Columns[i]).Where(c => c.IsNotNull == false).ToList();
+
+            if (noLongerNotNull.Count > 0) await AllowNullsAsync(table, noLongerNotNull, token).ConfigureAwait(false);
 
             _logger?.LogInformation("Table {Table} is ready for {PgTable}", table.QuotedName, tableName);
 
             _tables[tableName] = table;
 
             return table;
+        }
+
+        /// <summary>
+        /// Reads the types the columns really have, since an existing table can have others than the output would create,
+        /// and chooses the format of the rows by them.
+        /// </summary>
+        private async Task UseColumnTypesAsync(ClickHouseTable table, CancellationToken token)
+        {
+            var (types, notNullComments) = await GetColumnTypesAsync(table, token).ConfigureAwait(false);
+
+            table.UseExistingTypes(types, notNullComments);
+
+            if (_options.UseRowBinary)
+            {
+                if (table.UseRowBinary(types, _server!.TimeZone) is { } column)
+                {
+                    _logger?.LogInformation("The rows of {Table} are sent as JSON: RowBinary does not cover the column {Column}", table.QuotedName, column);
+                }
+            }
         }
 
         private async Task<ClickHouseServerInfo> GetServerInfoAsync(CancellationToken token)
@@ -588,22 +611,80 @@ namespace PgOutput2Json.ClickHouse
             return new ClickHouseServerInfo(timeZone, (int)Number(row[1]), (int)Number(row[2]), Number(row[3]), Number(row[4]), Number(row[5]) > 0);
         }
 
-        private async Task<Dictionary<string, string>> GetColumnTypesAsync(ClickHouseTable table, CancellationToken token)
+        /// <summary>
+        /// The types of the columns in the table, and the columns that have the comment of a column the output created
+        /// not Nullable.
+        /// </summary>
+        private async Task<(Dictionary<string, string> Types, HashSet<string> NotNullComments)> GetColumnTypesAsync(ClickHouseTable table, CancellationToken token)
         {
             var result = await _client.ExecuteAsync(
-                "SELECT name, type FROM system.columns WHERE database = currentDatabase() AND table = {t:String} FORMAT JSONCompactEachRow",
-                null, [new("t", EscapeParameter(table.Name))], token).ConfigureAwait(false);
+                "SELECT name, type, comment = {c:String} FROM system.columns WHERE database = currentDatabase() AND table = {t:String} FORMAT JSONCompactEachRow",
+                null, [new("t", EscapeParameter(table.Name)), new("c", EscapeParameter(ClickHouseTable.NotNullComment))], token).ConfigureAwait(false);
 
             var types = new Dictionary<string, string>();
+            var notNullComments = new HashSet<string>();
 
             foreach (var line in result.Split('\n', StringSplitOptions.RemoveEmptyEntries))
             {
                 using var row = JsonDocument.Parse(line);
 
-                types[row.RootElement[0].GetString()!] = row.RootElement[1].GetString()!;
+                var name = row.RootElement[0].GetString()!;
+
+                types[name] = row.RootElement[1].GetString()!;
+
+                if (row.RootElement[2].ValueKind == JsonValueKind.True || (row.RootElement[2].ValueKind == JsonValueKind.Number && row.RootElement[2].GetInt32() == 1))
+                {
+                    notNullComments.Add(name);
+                }
             }
 
-            return types;
+            return (types, notNullComments);
+        }
+
+        /// <summary>
+        /// Makes Nullable the columns the output created not Nullable, when a null comes for them (PostgreSQL dropped their
+        /// NOT NULL). ClickHouse rewrites such a column in the background; the rows sent after this can have nulls.
+        /// The rows that wait were written for the types before, so they are sent first.
+        /// </summary>
+        private async Task AllowNullsAsync(ClickHouseTable table, IReadOnlyList<ClickHouseColumn> columns, CancellationToken token)
+        {
+            await FlushAsync(table, token).ConfigureAwait(false);
+
+            _logger?.LogInformation("Making the columns {Columns} of {Table} Nullable: they were NOT NULL in PostgreSQL, and are no longer",
+                string.Join(", ", columns.Select(c => c.Name)), table.QuotedName);
+
+            await _client.ExecuteAsync($"ALTER TABLE {table.QuotedName} " +
+                string.Join(", ", columns.Select(c => $"MODIFY COLUMN {c.QuotedName} Nullable({c.NotNullableType}) COMMENT ''")),
+                null, null, token).ConfigureAwait(false);
+
+            await UseColumnTypesAsync(table, token).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// The columns that the output created not Nullable and that get a null in this row, or null if there are none.
+        /// </summary>
+        private static List<ClickHouseColumn>? GetNullsForNotNullable(ClickHouseTable table, ReadOnlySpan<JsonElement> row)
+        {
+            List<ClickHouseColumn>? result = null;
+
+            foreach (var i in table.NotNullableColumns)
+            {
+                if (row[i].ValueKind == JsonValueKind.Null) (result ??= []).Add(table.Columns[i]);
+            }
+
+            return result;
+        }
+
+        private static List<ClickHouseColumn>? GetNullsForNotNullable(ClickHouseTable table, IReadOnlyList<RowValue> row)
+        {
+            List<ClickHouseColumn>? result = null;
+
+            foreach (var i in table.NotNullableColumns)
+            {
+                if (row[i].Kind == RowValueKind.Null) (result ??= []).Add(table.Columns[i]);
+            }
+
+            return result;
         }
 
         private void AppendDelete(ClickHouseTable table, JsonElement keyElement, string version, ulong txFinalLsn, ulong messageNo)

@@ -52,6 +52,18 @@ namespace PgOutput2Json.ClickHouse
         /// </summary>
         public ClickHouseBinaryType? DateTime64Type { get; set; }
 
+        /// <summary>
+        /// NOT NULL in PostgreSQL, as of the snapshot of the initial data copy; null when it is not known (the schema of
+        /// the stream, since pgoutput does not send it).
+        /// </summary>
+        public bool? IsNotNull { get; init; }
+
+        /// <summary>
+        /// The type of a column that the output created not Nullable, because it was NOT NULL in PostgreSQL, and that still
+        /// is (its comment says so); null for any other column. The first null makes it Nullable.
+        /// </summary>
+        public string? NotNullableType { get; set; }
+
         public bool IsArray => Kind is ColumnKind.Array or ColumnKind.DateArray or ColumnKind.TimestampArray or ColumnKind.TextArray;
     }
 
@@ -67,6 +79,12 @@ namespace PgOutput2Json.ClickHouse
         /// When ClickHouse wrote the row, filled in by ClickHouse. It is not in the inserts, so a replayed change gets a new time.
         /// </summary>
         public const string SyncedAtColumn = "_synced_at";
+
+        /// <summary>
+        /// The comment of a column the output created not Nullable: only such a column is made Nullable when a null comes.
+        /// A column that the user created not Nullable keeps getting the default value for a null, as ClickHouse does.
+        /// </summary>
+        public const string NotNullComment = "NOT NULL in PostgreSQL";
 
         public string Name { get; }
         public string QuotedName { get; }
@@ -114,6 +132,9 @@ namespace PgOutput2Json.ClickHouse
 
         /// <summary>The RowBinary of the key columns, in their order, for the deletes.</summary>
         public ClickHouseBinaryType[]? BinaryKeyTypes { get; private set; }
+
+        /// <summary>The indexes of the columns that have a <see cref="ClickHouseColumn.NotNullableType"/>.</summary>
+        public int[] NotNullableColumns { get; private set; } = [];
 
         public RowBinaryWriter? BinaryUpserts { get; private set; }
         public RowBinaryWriter? BinaryDeletes { get; private set; }
@@ -169,6 +190,10 @@ namespace PgOutput2Json.ClickHouse
         /// </summary>
         public string? UseRowBinary(IReadOnlyDictionary<string, string> types, TimeZoneInfo? serverTimeZone)
         {
+            // also called again after a column changed
+            BinaryTypes = null;
+            BinaryKeyTypes = null;
+
             var binaryTypes = new ClickHouseBinaryType[Columns.Count];
 
             for (var i = 0; i < Columns.Count; i++)
@@ -208,8 +233,27 @@ namespace PgOutput2Json.ClickHouse
             if (!DeleteQuery.EndsWith(settings, StringComparison.Ordinal)) DeleteQuery = DeleteQuery.Replace(format, settings);
         }
 
-        public void UseExistingTypes(IReadOnlyDictionary<string, string> types)
+        /// <param name="types">The types of the columns in the table.</param>
+        /// <param name="notNullComments">The columns with the <see cref="NotNullComment"/>.</param>
+        public void UseExistingTypes(IReadOnlyDictionary<string, string> types, IReadOnlySet<string>? notNullComments = null)
         {
+            var notNullable = new List<int>();
+
+            for (var i = 0; i < Columns.Count; i++)
+            {
+                var column = Columns[i];
+
+                column.NotNullableType = !column.IsKey
+                    && notNullComments != null && notNullComments.Contains(column.Name)
+                    && types.TryGetValue(column.Name, out var existing) && !existing.StartsWith("Nullable(", StringComparison.Ordinal)
+                    ? existing
+                    : null;
+
+                if (column.NotNullableType != null) notNullable.Add(i);
+            }
+
+            NotNullableColumns = notNullable.ToArray();
+
             foreach (var column in Columns)
             {
                 if (column.IsArray
@@ -241,6 +285,24 @@ namespace PgOutput2Json.ClickHouse
             if (column.IsArray) return column.Type;
 
             return column.IsKey && !HasNullableKey ? column.Type : $"Nullable({column.Type})";
+        }
+
+        /// <summary>
+        /// The type of the column in a new table: a column that was NOT NULL in PostgreSQL at the copy is not Nullable,
+        /// with a comment that says so, so that the output makes it Nullable when a null comes (after a DROP NOT NULL).
+        /// Only in a new table: a column added later gets the type of <see cref="GetColumnType"/>.
+        /// </summary>
+        private string GetCreateColumnType(ClickHouseColumn column)
+        {
+            // ClickHouse cannot change the type of a column of the ORDER BY or the PARTITION BY (of a table without a key,
+            // whose options can name any column), so such a column stays Nullable
+            if (column.IsNotNull == true && !column.IsKey && !column.IsArray
+                && !OrderByColumns.Contains(column) && (PartitionBy == null || !Identifiers(PartitionBy).Contains(column.Name)))
+            {
+                return $"{column.Type} COMMENT '{NotNullComment}'";
+            }
+
+            return GetColumnType(column);
         }
 
         private IReadOnlyList<ClickHouseColumn> GetOrderByColumns(string tableName, IReadOnlyList<string>? orderBy)
@@ -290,7 +352,7 @@ namespace PgOutput2Json.ClickHouse
 
             foreach (var column in Columns)
             {
-                sql.Append(column.QuotedName).Append(' ').Append(GetColumnType(column)).Append(", ");
+                sql.Append(column.QuotedName).Append(' ').Append(GetCreateColumnType(column)).Append(", ");
             }
 
             sql.Append($"{VersionColumn} UInt128, {DeletedColumn} UInt8, {SyncedAtColumn} DateTime64(6, 'UTC') DEFAULT now64(6)) ");
@@ -359,14 +421,15 @@ namespace PgOutput2Json.ClickHouse
         }
 
         /// <summary>
-        /// Reads the schema of the compact write mode: the table name, then [name, isKey, type oid, type modifier, type name] per column.
-        /// The type modifier and the type name are optional; the type name is there for the types that are not built in.
+        /// Reads the schema of the compact write mode: the table name, then [name, isKey, type oid, type modifier, type name, not null]
+        /// per column. The type modifier and the type name are optional; the type name is there for the types that are not built in.
+        /// Not null (1/0) is only in the schema of the initial data copy.
         /// </summary>
         public static ClickHouseTable FromSchema(string tableName, JsonElement schemaElement, bool useJsonType, bool useArrayTypes, ClickHouseTableOptions? options = null, string timestampTimeZone = "UTC")
         {
             if (schemaElement.ValueKind != JsonValueKind.Array) throw new Exception("Invalid schema - expected array");
 
-            var schema = new List<(string, bool, uint, int, string?)>();
+            var schema = new List<(string, bool, uint, int, string?, bool?)>();
 
             var length = schemaElement.GetArrayLength();
 
@@ -383,7 +446,8 @@ namespace PgOutput2Json.ClickHouse
                             columnElement[1].GetInt32() == 1,
                             columnElement[2].GetUInt32(),
                             columnElement.GetArrayLength() > 3 && columnElement[3].TryGetInt32(out var modifier) ? modifier : -1,
-                            columnElement.GetArrayLength() > 4 ? columnElement[4].GetString() : null));
+                            columnElement.GetArrayLength() > 4 ? columnElement[4].GetString() : null,
+                            columnElement.GetArrayLength() > 5 ? columnElement[5].GetInt32() == 1 : null));
             }
 
             return FromColumns(tableName, schema, useJsonType, useArrayTypes, options, timestampTimeZone);
@@ -395,7 +459,7 @@ namespace PgOutput2Json.ClickHouse
         public static ClickHouseTable FromRowTable(string tableName, RowTable rowTable, bool useJsonType, bool useArrayTypes, ClickHouseTableOptions? options = null, string timestampTimeZone = "UTC")
         {
             var table = FromColumns(tableName,
-                                    rowTable.Columns.Select(c => (c.Name, c.IsKey, c.TypeId, c.TypeModifier, c.TypeName)),
+                                    rowTable.Columns.Select(c => (c.Name, c.IsKey, c.TypeId, c.TypeModifier, c.TypeName, c.IsNotNull)),
                                     useJsonType,
                                     useArrayTypes,
                                     options,
@@ -407,7 +471,7 @@ namespace PgOutput2Json.ClickHouse
         }
 
         private static ClickHouseTable FromColumns(string tableName,
-                                                   IEnumerable<(string Name, bool IsKey, uint Oid, int TypeModifier, string? TypeName)> schema,
+                                                   IEnumerable<(string Name, bool IsKey, uint Oid, int TypeModifier, string? TypeName, bool? IsNotNull)> schema,
                                                    bool useJsonType,
                                                    bool useArrayTypes,
                                                    ClickHouseTableOptions? options,
@@ -415,7 +479,7 @@ namespace PgOutput2Json.ClickHouse
         {
             var columns = new List<ClickHouseColumn>();
 
-            foreach (var (name, isKey, oid, typeModifier, typeName) in schema)
+            foreach (var (name, isKey, oid, typeModifier, typeName, isNotNull) in schema)
             {
 
                 // a table cannot be ordered by a JSON column, so a json column of the key stays a String
@@ -435,6 +499,7 @@ namespace PgOutput2Json.ClickHouse
                     Name = name,
                     QuotedName = Quote(name),
                     IsKey = isKey,
+                    IsNotNull = isNotNull,
                     TypeId = oid,
                     IsJsonb = oid == (uint)PgOid.JSONBOID,
                     Type = isJson ? "JSON" : elementType != null ? $"Array(Nullable({elementType}))" : GetType(oid, typeModifier, timestampTimeZone),

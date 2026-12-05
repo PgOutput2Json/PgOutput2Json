@@ -1068,7 +1068,16 @@ The options are used only when the output creates the table: ClickHouse cannot c
 | `bytea` | `String` with the bytes in hex |
 | anything else (`text`, `time`, `interval`, enums...) | `String` with the text PostgreSQL sends |
 
-Key columns are not `Nullable`, all the other columns are, except arrays. A key column that is an array, or json, is a `String`.
+Key columns are not `Nullable`, and neither are arrays. A key column that is an array, or json, is a `String`. The other columns are `Nullable`, except those that are `NOT NULL` in PostgreSQL when the table is created by the initial data copy: the copy reads it from the table (the changes from the WAL do not have it), and such a column is created without `Nullable`, which takes less space and makes queries faster.
+
+A column created that way has the comment `NOT NULL in PostgreSQL`. When a null comes for it, after an `ALTER TABLE ... ALTER COLUMN ... DROP NOT NULL` in PostgreSQL, the output makes it `Nullable` (`ALTER TABLE ... MODIFY COLUMN ... Nullable(...)`) before it writes the row. ClickHouse then rewrites that column of the table in the background, and the rows are written meanwhile. Some columns stay `Nullable` even when they are `NOT NULL`:
+
+- a column added to an existing table, which ClickHouse would fill with the default value for the rows that are there;
+- every column of a table created from the WAL (with the initial data copy off), and of a table created by an earlier version;
+- a column of the `ORDER BY` or the `PARTITION BY` of a table without a key, whose type ClickHouse cannot change;
+- with `REPLICA IDENTITY FULL`, every column, since all of them are the key.
+
+A table you create yourself keeps its columns: a column that is not `Nullable` and has not the comment gets the default value of its type for a null, as ClickHouse does, and is never changed. So to have every column `Nullable`, or a column that stays not `Nullable`, create the table before the first row comes.
 
 ### Arrays
 

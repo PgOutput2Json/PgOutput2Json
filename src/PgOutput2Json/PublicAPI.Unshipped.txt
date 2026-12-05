@@ -1,1 +1,3 @@
 #nullable enable
+PgOutput2Json.RowColumn.IsNotNull.get -> bool?
+PgOutput2Json.RowColumn.IsNotNull.init -> void

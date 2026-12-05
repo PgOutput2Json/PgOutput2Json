@@ -125,7 +125,8 @@ namespace PgOutput2Json.IntegrationTests.Outputs
         /// <summary>
         /// Runs a listener with ClickHouse as the output on a publication of the tables, while <paramref name="changeAsync"/> runs.
         /// </summary>
-        private static async Task<string> RunAsync(string name, string tables, Func<string, Task> changeAsync, Action<ClickHousePublisherOptions>? configure = null)
+        private static async Task<string> RunAsync(string name, string tables, Func<string, Task> changeAsync, Action<ClickHousePublisherOptions>? configure = null,
+                                                   bool copyData = false)
         {
             var endpoint = await Containers.GetClickHouseEndpointAsync();
 
@@ -139,6 +140,7 @@ namespace PgOutput2Json.IntegrationTests.Outputs
                 .WithPgConnectionString(Containers.PgConnectionString)
                 .WithPgPublications($"{name}_pub")
                 .WithPgReplicationSlot($"{name}_slot")
+                .WithInitialDataCopy(copyData)
                 .UseClickHouse(options =>
                 {
                     Configure(options, endpoint);
@@ -182,6 +184,87 @@ namespace PgOutput2Json.IntegrationTests.Outputs
             {
                 Assert.AreEqual(expected, actual, table);
             }
+        }
+
+        /// <summary>The columns of a table with their types, and the comment of a column the output created not Nullable.</summary>
+        private static async Task<string> ColumnsAsync(string endpoint, string table) => await QueryAsync(endpoint,
+            "SELECT arrayStringConcat(groupArray(concat(name, ' ', type, if(comment = '', '', ' (NOT NULL)'))), ', ') FROM " +
+            $"(SELECT name, type, comment FROM system.columns WHERE database = currentDatabase() AND table = '{table}' " +
+            "AND name NOT IN ('_version', '_deleted', '_synced_at') ORDER BY position) FORMAT TSVRaw");
+
+        [TestMethod]
+        public async Task Not_null_columns_should_not_be_Nullable_until_a_null_comes()
+        {
+            var endpoint = await Containers.GetClickHouseEndpointAsync();
+
+            // made by the user, not Nullable but without the output's comment: a null stays the default value
+            await QueryAsync(endpoint, "CREATE TABLE clk_nn_own (id Int32, a String, _version UInt128, _deleted UInt8, " +
+                "_synced_at DateTime64(6, 'UTC') DEFAULT now64(6)) ENGINE = ReplacingMergeTree(_version, _deleted) ORDER BY id");
+
+            await Db.ExecuteAsync(@"
+                CREATE TABLE clk_nn (id int PRIMARY KEY, a text NOT NULL, n int NOT NULL, b text, tags int[] NOT NULL, d date NOT NULL);
+                CREATE TABLE clk_nn_own (id int PRIMARY KEY, a text NOT NULL);
+                INSERT INTO clk_nn VALUES (1, 'a', 1, 'b', '{1}', '2024-01-01');
+                INSERT INTO clk_nn_own VALUES (1, 'a');");
+
+            await RunAsync("clk_nn", "clk_nn, clk_nn_own", async endpoint =>
+            {
+                await WaitForAsync(endpoint, "clk_nn", """[1,"a",1,"b",[1],"2024-01-01"]""");
+                await WaitForAsync(endpoint, "clk_nn_own", """[1,"a"]""");
+
+                // a key column is never Nullable, and an array cannot be
+                Assert.AreEqual("id Int32, a String (NOT NULL), n Int32 (NOT NULL), b Nullable(String), tags Array(Nullable(Int32)), d Date32 (NOT NULL)",
+                    await ColumnsAsync(endpoint, "clk_nn"));
+
+                // a null for a: a row of the library; for n: an update of the key, which goes through the JSON
+                await Db.ExecuteAsync(@"
+                    ALTER TABLE clk_nn ALTER COLUMN a DROP NOT NULL, ALTER COLUMN n DROP NOT NULL;
+                    ALTER TABLE clk_nn_own ALTER COLUMN a DROP NOT NULL;
+                    INSERT INTO clk_nn VALUES (2, NULL, 2, NULL, '{}', '2024-01-02');
+                    UPDATE clk_nn SET id = 10, n = NULL WHERE id = 1;
+                    INSERT INTO clk_nn_own VALUES (2, NULL);");
+
+                await WaitForAsync(endpoint, "clk_nn",
+                    """
+                    [2,null,2,null,[],"2024-01-02"]
+                    [10,"a",null,"b",[1],"2024-01-01"]
+                    """);
+
+                await WaitForAsync(endpoint, "clk_nn_own",
+                    """
+                    [1,"a"]
+                    [2,""]
+                    """);
+            }, copyData: true);
+
+            Assert.AreEqual("id Int32, a Nullable(String), n Nullable(Int32), b Nullable(String), tags Array(Nullable(Int32)), d Date32 (NOT NULL)",
+                await ColumnsAsync(endpoint, "clk_nn"));
+            Assert.AreEqual("id Int32, a String", await ColumnsAsync(endpoint, "clk_nn_own"));
+        }
+
+        [TestMethod]
+        public async Task Copy_of_a_column_that_is_no_longer_not_null_should_make_it_Nullable_first()
+        {
+            var endpoint = await Containers.GetClickHouseEndpointAsync();
+
+            // as an earlier copy created it, when the column was NOT NULL
+            await QueryAsync(endpoint, "CREATE TABLE clk_nn_copy (id Int32, a String COMMENT 'NOT NULL in PostgreSQL', _version UInt128, _deleted UInt8, " +
+                "_synced_at DateTime64(6, 'UTC') DEFAULT now64(6)) ENGINE = ReplacingMergeTree(_version, _deleted) ORDER BY id");
+
+            await Db.ExecuteAsync(@"
+                CREATE TABLE clk_nn_copy (id int PRIMARY KEY, a text);
+                INSERT INTO clk_nn_copy VALUES (1, 'a'), (2, NULL);");
+
+            await RunAsync("clk_nnc", "clk_nn_copy", async endpoint =>
+            {
+                await WaitForAsync(endpoint, "clk_nn_copy",
+                    """
+                    [1,"a"]
+                    [2,null]
+                    """);
+            }, copyData: true);
+
+            Assert.AreEqual("id Int32, a Nullable(String)", await ColumnsAsync(endpoint, "clk_nn_copy"));
         }
 
         [TestMethod]

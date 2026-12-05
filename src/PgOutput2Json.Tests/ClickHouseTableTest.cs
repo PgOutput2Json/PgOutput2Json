@@ -37,6 +37,41 @@ namespace PgOutput2Json.Tests
         }
 
         [TestMethod]
+        public void Create_statement_should_make_the_not_null_columns_of_the_copy_not_Nullable()
+        {
+            // id key, a and arr NOT NULL, b nullable, c unknown (the stream's schema has no sixth element)
+            using var schema = JsonDocument.Parse("""["t",["id",1,23,-1,null,1],["a",0,25,-1,null,1],["arr",0,1007,-1,null,1],["b",0,25,-1,null,0],["c",0,25]]""");
+
+            var create = ClickHouseTable.FromSchema("t", schema.RootElement, useJsonType: true, useArrayTypes: true).GetCreateStatement(null);
+
+            StringAssert.Contains(create, "(`id` Int32, `a` String COMMENT 'NOT NULL in PostgreSQL', `arr` Array(Nullable(Int32)), `b` Nullable(String), `c` Nullable(String), ");
+
+            // a column added later is Nullable: ClickHouse would give the rows that are there the default value
+            Assert.IsFalse(ClickHouseTable.FromSchema("t", schema.RootElement, useJsonType: true, useArrayTypes: true).GetAlterStatement().Contains("COMMENT"));
+
+            // without a key, a column of the ORDER BY or the PARTITION BY stays Nullable: ClickHouse cannot change its type
+            using var keyless = JsonDocument.Parse("""["t",["a",0,23,-1,null,1],["b",0,23,-1,null,1],["c",0,23,-1,null,1]]""");
+
+            var keylessCreate = ClickHouseTable.FromSchema("t", keyless.RootElement, useJsonType: true, useArrayTypes: true,
+                new ClickHouseTableOptions { OrderBy = ["a"], PartitionBy = "b % 4" }).GetCreateStatement(null);
+
+            StringAssert.Contains(keylessCreate, "(`a` Nullable(Int32), `b` Nullable(Int32), `c` Int32 COMMENT 'NOT NULL in PostgreSQL', ");
+        }
+
+        [TestMethod]
+        public void Only_the_columns_with_the_comment_that_are_still_not_Nullable_should_be_made_Nullable_on_a_null()
+        {
+            var table = new ClickHouseTable("t", [Column("id", true), Column("a", false), Column("b", false), Column("c", false)]);
+
+            table.UseExistingTypes(new Dictionary<string, string> { ["id"] = "Int32", ["a"] = "Int32", ["b"] = "Int32", ["c"] = "Nullable(Int32)" },
+                                   new HashSet<string> { "id", "a", "c" });
+
+            // id: a key column; b: made by the user; c: Nullable already
+            CollectionAssert.AreEqual(new[] { 1 }, table.NotNullableColumns);
+            Assert.AreEqual("Int32", table.Columns[1].NotNullableType);
+        }
+
+        [TestMethod]
         public void Create_statement_should_have_the_defaults_without_options()
         {
             Assert.AreEqual(
