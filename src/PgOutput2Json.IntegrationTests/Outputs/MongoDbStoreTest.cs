@@ -12,6 +12,31 @@ namespace PgOutput2Json.IntegrationTests.Outputs
     [TestClass]
     public class MongoDbStoreTest
     {
+        /// <summary>
+        /// The documents of the collection of a table, without the _id, ordered by id, with the fields in name order.
+        /// </summary>
+        private static async Task<string> ReadAsync(IMongoDatabase database, string table)
+        {
+            var documents = await database.GetCollection<BsonDocument>(table)
+                .Find(FilterDefinition<BsonDocument>.Empty)
+                .Project(Builders<BsonDocument>.Projection.Exclude("_id"))
+                .Sort(Builders<BsonDocument>.Sort.Ascending("id"))
+                .ToListAsync();
+
+            // the order of the fields depends on which change created the document
+            documents = documents.Select(d => new BsonDocument(d.Elements.OrderBy(e => e.Name, System.StringComparer.Ordinal))).ToList();
+
+            foreach (var document in documents)
+            {
+                if (document.TryGetValue("big", out var big) && big.IsString && big.AsString.Length > 100)
+                {
+                    document["big"] = $"{big.AsString[0]}*{big.AsString.Length}";
+                }
+            }
+
+            return string.Join("\n", documents.Select(d => d.ToJson(new JsonWriterSettings { OutputMode = JsonOutputMode.RelaxedExtendedJson })));
+        }
+
         [TestMethod]
         public async Task MongoDb_should_mirror_the_tables()
         {
@@ -21,29 +46,6 @@ namespace PgOutput2Json.IntegrationTests.Outputs
 
             var database = client.GetDatabase("os_mongo_db");
 
-            // the documents of the collection of a table, without the _id, ordered by id, with the fields in name order
-            async Task<string> ReadAsync(string table)
-            {
-                var documents = await database.GetCollection<BsonDocument>(table)
-                    .Find(FilterDefinition<BsonDocument>.Empty)
-                    .Project(Builders<BsonDocument>.Projection.Exclude("_id"))
-                    .Sort(Builders<BsonDocument>.Sort.Ascending("id"))
-                    .ToListAsync();
-
-                // the order of the fields depends on which change created the document
-                documents = documents.Select(d => new BsonDocument(d.Elements.OrderBy(e => e.Name, System.StringComparer.Ordinal))).ToList();
-
-                foreach (var document in documents)
-                {
-                    if (document.TryGetValue("big", out var big) && big.IsString && big.AsString.Length > 100)
-                    {
-                        document["big"] = $"{big.AsString[0]}*{big.AsString.Length}";
-                    }
-                }
-
-                return string.Join("\n", documents.Select(d => d.ToJson(new JsonWriterSettings { OutputMode = JsonOutputMode.RelaxedExtendedJson })));
-            }
-
             await StoreScenario.RunAsync("os_mongo",
                 builder => builder.UseMongoDb(options =>
                 {
@@ -51,7 +53,7 @@ namespace PgOutput2Json.IntegrationTests.Outputs
                     options.ClientSettings = settings;
                     options.DatabaseName = "os_mongo_db";
                 }),
-                ReadAsync,
+                table => ReadAsync(database, table),
                 expectedAfterCopy:
                     """
                     { "b" : true, "big" : "x*3000", "d" : { "$binary" : { "base64" : "AQI=", "subType" : "00" } }, "id" : 1, "n" : 1.5, "tags" : ["a", "b c"], "v" : "one" }
@@ -59,8 +61,8 @@ namespace PgOutput2Json.IntegrationTests.Outputs
                     """,
                 expected:
                     """
-                    { "b" : true, "big" : "x*3000", "d" : { "$binary" : { "base64" : "AQI=", "subType" : "00" } }, "id" : 1, "n" : 1.5, "tags" : ["a", "b c"], "v" : "uno" }
                     { "b" : false, "big" : null, "d" : null, "id" : 2, "n" : 2.25, "tags" : ["x"], "v" : null }
+                    { "b" : true, "big" : "x*3000", "d" : { "$binary" : { "base64" : "AQI=", "subType" : "00" } }, "id" : 10, "n" : 1.5, "tags" : ["a", "b c"], "v" : "uno" }
                     { "b" : null, "big" : null, "d" : { "$binary" : { "base64" : "/w==", "subType" : "00" } }, "id" : 30, "n" : 3.0, "tags" : [], "v" : "three" }
                     """,
                 expectedKeyLast:
@@ -72,6 +74,33 @@ namespace PgOutput2Json.IntegrationTests.Outputs
                     """
                     { "code" : "x", "id" : 1, "v" : "changed" }
                     { "code" : "zz", "id" : 3, "v" : "new" }
+                    """);
+        }
+
+        [TestMethod]
+        public async Task Replayed_key_changes_should_leave_one_row_with_the_new_key()
+        {
+            var settings = MongoClientSettings.FromConnectionString(await Containers.GetMongoConnectionStringAsync());
+
+            using var client = new MongoClient(settings);
+
+            var database = client.GetDatabase("os_mongo_replay_db");
+
+            await StoreScenario.RunReplayedKeyChangesAsync("os_mongo_replay",
+                builder => builder.UseMongoDb(options =>
+                {
+                    options.SubscriptionName = "test";
+                    options.ClientSettings = settings;
+                    options.DatabaseName = "os_mongo_replay_db";
+                }),
+                table => ReadAsync(database, table),
+                expected:
+                    """
+                    { "big" : "big of 6, changed", "id" : 6, "v" : "moved" }
+                    { "big" : "big of 8", "id" : 8, "v" : "moved" }
+                    { "big" : "big of 10", "id" : 11, "v" : "moved" }
+                    { "big" : "big of 13", "id" : 13, "v" : "moved" }
+                    { "big" : "big of 15", "id" : 16, "v" : "moved" }
                     """);
         }
 

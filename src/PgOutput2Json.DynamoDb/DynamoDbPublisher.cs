@@ -155,66 +155,97 @@ namespace PgOutput2Json.DynamoDb
             var keyElement = doc.RootElement.TryGetProperty("k", out var key) && key.ValueKind == JsonValueKind.Array ? ReadValues(key, ref _key) : null;
             var rowElement = doc.RootElement.TryGetProperty("r", out var row) && row.ValueKind == JsonValueKind.Array ? ReadValues(row, ref _row) : [];
 
-            if (keyElement != null)
+            if (changeType == "D")
             {
-                // Key element is present only for deletes or if the PK has changed (or if replica identity is all).
-                // Changing PK is not supported - we must delete the old, and create a new item.
+                // a delete has only the key
+                if (keyElement != null)
+                {
+                    var keyAttributes = ComposeKeyAttributes(columns, keyElement, isKeyRow: true);
 
-                var keyAttributes = ComposeKeyAttributes(columns, keyElement, isKeyRow: true);
+                    await AddToBatchAsync(client, DynamoTableName(), new WriteRequest { DeleteRequest = new DeleteRequest { Key = keyAttributes } }, keyAttributes, token)
+                        .ConfigureAwait(false);
+                }
+
+                return;
+            }
+
+            // the key element is there for an update that changed the key, and for every update with REPLICA IDENTITY FULL
+            var isKeyChange = keyElement != null && IsKeyChange(columns, keyElement, rowElement);
+
+            var itemAttributes = ComposeItemAttributes(columns, rowElement, out var hasToastedValues);
+
+            if (isKeyChange)
+            {
+                // a key cannot be changed in DynamoDB: the old item is deleted, and the new one written
+                var oldKeyAttributes = ComposeKeyAttributes(columns, keyElement!, isKeyRow: true);
+
+                if (hasToastedValues)
+                {
+                    // A large value the update did not change is in the old item, if there is one. Else (a replay: a table
+                    // sync streams again what it published before a restart) the item under the new key keeps its own.
+                    await WriteAllAsync(client, token)
+                        .ConfigureAwait(false);
+
+                    var oldItem = await client.GetItemAsync(new GetItemRequest { TableName = DynamoTableName(), Key = oldKeyAttributes, ConsistentRead = true }, token)
+                        .ConfigureAwait(false);
+
+                    if (oldItem.IsItemSet)
+                    {
+                        for (var i = 0; i < columns.Count; i++)
+                        {
+                            if (IsToast(rowElement[i]) && oldItem.Item.TryGetValue(columns[i].Name, out var value))
+                            {
+                                itemAttributes[columns[i].Name] = value;
+                            }
+                        }
+
+                        hasToastedValues = false;
+                    }
+                }
+
+                await AddToBatchAsync(client, DynamoTableName(), new WriteRequest { DeleteRequest = new DeleteRequest { Key = oldKeyAttributes } }, oldKeyAttributes, token)
+                    .ConfigureAwait(false);
+            }
+
+            // if we have toasted values we must update, which is not supported in a batch
+            if (hasToastedValues)
+            {
+                // the items before it are written first
+                await WriteAllAsync(client, token)
+                    .ConfigureAwait(false);
+
+                var keyAttributes = ComposeKeyAttributes(columns, rowElement, isKeyRow: false);
+
+                // then update the item - the key attributes identify it and cannot be set
+                foreach (var keyAttribute in keyAttributes.Keys)
+                {
+                    itemAttributes.Remove(keyAttribute);
+                }
+
+                if (itemAttributes.Count == 0) return;
+
+                var request = BuildUpdateItemRequest(DynamoTableName(), keyAttributes, itemAttributes);
+
+                await client.UpdateItemAsync(request, token)
+                    .ConfigureAwait(false);
+            }
+            else
+            {
+                // the sort key is not a column, so it has to be added to the item
+                var keyAttributes = ComposeKeyAttributes(columns, rowElement, isKeyRow: false);
+
+                foreach (var keyAttribute in keyAttributes)
+                {
+                    itemAttributes[keyAttribute.Key] = keyAttribute.Value;
+                }
 
                 var request = new WriteRequest
                 {
-                    DeleteRequest = new DeleteRequest { Key = keyAttributes }
+                    PutRequest = new PutRequest { Item = itemAttributes },
                 };
 
                 await AddToBatchAsync(client, DynamoTableName(), request, keyAttributes, token)
                     .ConfigureAwait(false);
-            }
-
-            if (changeType != "D") // a delete has no row, it is handled above with the key
-            {
-                var itemAttributes = ComposeItemAttributes(columns, rowElement, out var hasToastedValues);
-
-                // if we have toasted values we must update, which is not supported in a batch
-                if (hasToastedValues)
-                {
-                    // the items before it are written first
-                    await WriteAllAsync(client, token)
-                        .ConfigureAwait(false);
-
-                    var keyAttributes = ComposeKeyAttributes(columns, rowElement, isKeyRow: false);
-
-                    // then update the item - the key attributes identify it and cannot be set
-                    foreach (var keyAttribute in keyAttributes.Keys)
-                    {
-                        itemAttributes.Remove(keyAttribute);
-                    }
-
-                    if (itemAttributes.Count == 0) return;
-
-                    var request = BuildUpdateItemRequest(DynamoTableName(), keyAttributes, itemAttributes);
-
-                    await client.UpdateItemAsync(request, token)
-                        .ConfigureAwait(false);
-                }
-                else
-                {
-                    // the sort key is not a column, so it has to be added to the item
-                    var keyAttributes = ComposeKeyAttributes(columns, rowElement, isKeyRow: false);
-
-                    foreach (var keyAttribute in keyAttributes)
-                    {
-                        itemAttributes[keyAttribute.Key] = keyAttribute.Value;
-                    }
-
-                    var request = new WriteRequest
-                    {
-                        PutRequest = new PutRequest { Item = itemAttributes },
-                    };
-
-                    await AddToBatchAsync(client, DynamoTableName(), request, keyAttributes, token)
-                        .ConfigureAwait(false);
-                }
             }
         }
 
@@ -406,6 +437,39 @@ namespace PgOutput2Json.DynamoDb
             return keyAttributes;
         }
 
+        private static bool IsToast(JsonElement value) => value.ValueKind == JsonValueKind.String && value.ValueEquals("__TOAST__");
+
+        /// <summary>
+        /// True if an update moved the row to another key: the old key (k) is not the key of the new row. A key column
+        /// whose value the update did not send (a large value, unchanged) gets its value from the old key in the row,
+        /// so the row has its whole key.
+        /// </summary>
+        private static bool IsKeyChange(List<ColumnInfo> columns, JsonElement[] keyElement, JsonElement[] rowElement)
+        {
+            var changed = false;
+            var keyIndex = 0;
+
+            for (var i = 0; i < columns.Count; i++)
+            {
+                if (!columns[i].IsKey) continue;
+
+                if (keyIndex >= keyElement.Length) return false;
+
+                if (IsToast(rowElement[i]))
+                {
+                    rowElement[i] = keyElement[keyIndex];
+                }
+                else if (rowElement[i].GetRawText() != keyElement[keyIndex].GetRawText())
+                {
+                    changed = true;
+                }
+
+                keyIndex++;
+            }
+
+            return changed;
+        }
+
         private static Dictionary<string, AttributeValue> ComposeItemAttributes(List<ColumnInfo> columns, JsonElement[] rowElement, out bool hasToastedValues)
         {
             hasToastedValues = false;
@@ -415,7 +479,7 @@ namespace PgOutput2Json.DynamoDb
             var i = 0;
             foreach (var col in columns)
             {
-                if (rowElement[i].ValueKind == JsonValueKind.String && rowElement[i].ValueEquals("__TOAST__"))
+                if (IsToast(rowElement[i]))
                 {
                     hasToastedValues = true;
                     i++;

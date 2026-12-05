@@ -88,8 +88,8 @@ namespace PgOutput2Json.IntegrationTests.Outputs
                     """,
                 expected:
                     """
-                    [1,"uno",1.5,true,["a","b c"],"0102","x*3000"]
                     [2,null,2.25,false,["x"],null,null]
+                    [10,"uno",1.5,true,["a","b c"],"0102","x*3000"]
                     [30,"three",3,null,[],"ff",null]
                     """,
                 expectedKeyLast:
@@ -101,6 +101,24 @@ namespace PgOutput2Json.IntegrationTests.Outputs
                     """
                     [1,"changed","x"]
                     [3,"new","zz"]
+                    """);
+        }
+
+        [TestMethod]
+        public async Task Replayed_key_changes_should_leave_one_row_with_the_new_key()
+        {
+            var endpoint = await Containers.GetClickHouseEndpointAsync();
+
+            await StoreScenario.RunReplayedKeyChangesAsync("os_click_replay",
+                builder => builder.UseClickHouse(options => Configure(options, endpoint)),
+                table => ReadAsync(endpoint, table),
+                expected:
+                    """
+                    [6,"moved","big of 6, changed"]
+                    [8,"moved","big of 8"]
+                    [11,"moved","big of 10"]
+                    [13,"moved","big of 13"]
+                    [16,"moved","big of 15"]
                     """);
         }
 

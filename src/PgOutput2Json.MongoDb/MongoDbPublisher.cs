@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 
 using Microsoft.Extensions.Logging;
+using MongoDB.Bson;
 using MongoDB.Driver;
 
 namespace PgOutput2Json.MongoDb
@@ -167,7 +168,56 @@ namespace PgOutput2Json.MongoDb
                 _namespaces[tableName] = collectionNamespace = db.GetCollectionNamespace(CollectionName());
             }
 
+            if (changeType != "D" && keyElement != null && MongoDbExtensions.IsKeyChange(columns, keyElement, rowElement))
+            {
+                await AddKeyChangeAsync(db, collectionNamespace, columns, keyElement, rowElement, token).ConfigureAwait(false);
+                return;
+            }
+
             MongoDbExtensions.UpsertOrDelete(_batch, collectionNamespace, columns, changeType, keyElement, rowElement, _options.TimestampTimeZone);
+        }
+
+        /// <summary>
+        /// An update that moved a row to another key. A replay (a table sync streams again what it published before
+        /// a restart) can find a document under the new key already, written by a later copy, and the unique index of
+        /// the key allows only one: that one is deleted first, then the document of the old key gets the new key.
+        /// Without a document under the old key, the row is written under the new key.
+        /// </summary>
+        private async Task AddKeyChangeAsync(IMongoDatabase db, string collectionNamespace, List<ColumnInfo> columns, JsonElement[] keyElement, JsonElement[] rowElement, CancellationToken token)
+        {
+            var timeZone = _options.TimestampTimeZone;
+
+            var oldFilter = MongoDbExtensions.KeyFilter(columns, keyElement, isKeyRow: true, timeZone);
+            var newFilter = MongoDbExtensions.KeyFilter(columns, rowElement, isKeyRow: false, timeZone);
+
+            var document = MongoDbExtensions.Document(columns, rowElement, timeZone, out var hasToast);
+
+            if (!hasToast)
+            {
+                // the old document, if there is one, is replaced by the row; else the row is inserted
+                _batch.Add(new BulkWriteDeleteOneModel<BsonDocument>(collectionNamespace, newFilter));
+                _batch.Add(new BulkWriteReplaceOneModel<BsonDocument>(collectionNamespace, oldFilter, document, isUpsert: true));
+                return;
+            }
+
+            // A large value the update did not change is in the old document, if there is one. Else (a replay) the
+            // document under the new key keeps its own. Which one it is, is read after writing the rows before it.
+            await db.ConfirmBatchAsync(_options.SubscriptionName, null, 0, _batch, token).ConfigureAwait(false);
+            _batch.Clear();
+
+            var oldExists = await db.GetCollection<BsonDocument>(CollectionName())
+                .CountDocumentsAsync(oldFilter, new CountOptions { Limit = 1 }, token)
+                .ConfigureAwait(false) > 0;
+
+            if (oldExists)
+            {
+                _batch.Add(new BulkWriteDeleteOneModel<BsonDocument>(collectionNamespace, newFilter));
+                _batch.Add(new BulkWriteUpdateOneModel<BsonDocument>(collectionNamespace, oldFilter, new BsonDocument("$set", document)));
+            }
+            else
+            {
+                _batch.Add(new BulkWriteUpdateOneModel<BsonDocument>(collectionNamespace, newFilter, new BsonDocument("$set", document), isUpsert: true));
+            }
         }
 
         private async Task TryParseSchemaAsync(IMongoDatabase db, string tableName, JsonDocument doc, CancellationToken token)

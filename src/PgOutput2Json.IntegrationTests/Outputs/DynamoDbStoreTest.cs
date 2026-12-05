@@ -24,6 +24,27 @@ namespace PgOutput2Json.IntegrationTests.Outputs
             return "?";
         }
 
+        /// <summary>
+        /// The items of a table, ordered by id, with the attributes in name order.
+        /// </summary>
+        private static async Task<string> ReadAsync(AmazonDynamoDBClient client, string table)
+        {
+            List<Dictionary<string, AttributeValue>> items;
+
+            try
+            {
+                items = (await client.ScanAsync(new ScanRequest { TableName = table, ConsistentRead = true })).Items;
+            }
+            catch (ResourceNotFoundException)
+            {
+                return "(no table)";
+            }
+
+            return string.Join("\n", items
+                .OrderBy(item => int.Parse(item["id"].N))
+                .Select(item => string.Join(" ", item.OrderBy(a => a.Key, StringComparer.Ordinal).Select(a => $"{a.Key}={Describe(a.Value)}"))));
+        }
+
         [TestMethod]
         public async Task Position_of_an_earlier_version_should_become_the_position_of_the_subscription()
         {
@@ -87,28 +108,9 @@ namespace PgOutput2Json.IntegrationTests.Outputs
 
             using var client = new AmazonDynamoDBClient(config);
 
-            // the items of a table, ordered by id, with the attributes in name order
-            async Task<string> ReadAsync(string table)
-            {
-                List<Dictionary<string, AttributeValue>> items;
-
-                try
-                {
-                    items = (await client.ScanAsync(new ScanRequest { TableName = table, ConsistentRead = true })).Items;
-                }
-                catch (ResourceNotFoundException)
-                {
-                    return "(no table)";
-                }
-
-                return string.Join("\n", items
-                    .OrderBy(item => int.Parse(item["id"].N))
-                    .Select(item => string.Join(" ", item.OrderBy(a => a.Key, StringComparer.Ordinal).Select(a => $"{a.Key}={Describe(a.Value)}"))));
-            }
-
             await StoreScenario.RunAsync("os_dynamo",
                 builder => builder.UseDynamoDb(options => { options.ClientConfig = config; options.SubscriptionName = "test"; }),
-                ReadAsync,
+                table => ReadAsync(client, table),
                 expectedAfterCopy:
                     """
                     b=true big=x*3000 d='0102' id=1 n=1.5 tags='["a","b c"]' v='one'
@@ -116,8 +118,8 @@ namespace PgOutput2Json.IntegrationTests.Outputs
                     """,
                 expected:
                     """
-                    b=true big=x*3000 d='0102' id=1 n=1.5 tags='["a","b c"]' v='uno'
                     b=false big=NULL d=NULL id=2 n=2.25 tags='["x"]' v=NULL
+                    b=true big=x*3000 d='0102' id=10 n=1.5 tags='["a","b c"]' v='uno'
                     b=NULL big=NULL d='ff' id=30 n=3 tags='[]' v='three'
                     """,
                 expectedKeyLast:
@@ -129,6 +131,26 @@ namespace PgOutput2Json.IntegrationTests.Outputs
                     """
                     SK='x' code='x' id=1 v='changed'
                     SK='zz' code='zz' id=3 v='new'
+                    """);
+        }
+
+        [TestMethod]
+        public async Task Replayed_key_changes_should_leave_one_row_with_the_new_key()
+        {
+            var config = new AmazonDynamoDBConfig { ServiceURL = await Containers.GetDynamoDbUrlAsync() };
+
+            using var client = new AmazonDynamoDBClient(config);
+
+            await StoreScenario.RunReplayedKeyChangesAsync("os_dynamo_replay",
+                builder => builder.UseDynamoDb(options => { options.ClientConfig = config; options.SubscriptionName = "test"; }),
+                table => ReadAsync(client, table),
+                expected:
+                    """
+                    big='big of 6, changed' id=6 v='moved'
+                    big='big of 8' id=8 v='moved'
+                    big='big of 10' id=11 v='moved'
+                    big='big of 13' id=13 v='moved'
+                    big='big of 15' id=16 v='moved'
                     """);
         }
     }
