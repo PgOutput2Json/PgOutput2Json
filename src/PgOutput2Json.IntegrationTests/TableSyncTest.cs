@@ -50,11 +50,13 @@ namespace PgOutput2Json.IntegrationTests
 
                 var root = json.RootElement;
 
-                if (root.GetProperty("c").GetString() == "D")
+                // a delete, or an update that changed the key, has the old key
+                if (root.TryGetProperty("k", out var key))
                 {
-                    rows.Remove(root.GetProperty("k").GetProperty("id").GetInt32());
+                    rows.Remove(key.GetProperty("id").GetInt32());
                 }
-                else
+
+                if (root.GetProperty("c").GetString() != "D")
                 {
                     rows[root.GetProperty("r").GetProperty("id").GetInt32()] = root.GetProperty("r").GetProperty("v").GetString()!;
                 }
@@ -637,7 +639,7 @@ namespace PgOutput2Json.IntegrationTests
         }
 
         [TestMethod]
-        public async Task Sync_stopped_during_the_copy_should_copy_again_from_zero()
+        public async Task Sync_stopped_during_the_copy_should_copy_again_and_stream_from_its_slot()
         {
             var publisher = await PrepareStoppedSyncAsync("ts_copying", "copying");
 
@@ -645,9 +647,17 @@ namespace PgOutput2Json.IntegrationTests
             {
                 await Wait.UntilAsync(async () => await Db.TableStatesAsync("ts_copying_slot") == "public.ts_copying:ready", "the table ready");
                 await Wait.UntilAsync(async () => await CountSyncSlotsAsync("ts_copying") == 0, "the sync slot dropped");
+
+                await Db.ExecuteAsync("INSERT INTO ts_copying VALUES (4, 'd')");
+
+                await Wait.UntilAsync(() => publisher.Messages.Count >= 5, "the streamed row");
             }
 
-            Assert.AreEqual("C[1] C[2] C[3]", Describe(publisher.Messages));
+            // the table again from a new snapshot, then the slot's changes since the snapshot of the first copy:
+            // row 3 was inserted after it, so it comes again, after its copied row
+            Assert.AreEqual("C[1] C[2] C[3] I[3] I[4]", Describe(publisher.Messages));
+            Assert.IsTrue(publisher.Messages[3].IsTableSync);
+            Assert.IsFalse(publisher.Messages[4].IsTableSync);
         }
 
         [TestMethod]
@@ -670,9 +680,15 @@ namespace PgOutput2Json.IntegrationTests
             Assert.AreEqual("public.ts_stop:copying", await Db.TableStatesAsync("ts_stop_slot"));
             Assert.IsTrue(publisher.Messages.Count < 2000, "the copy was not interrupted");
 
-            // changes between the two attempts: the second copy must bring them, and remove nothing it should not
+            var firstCopy = Apply(publisher.Messages, "public.ts_stop");
+
+            Assert.IsTrue(Enumerable.Range(1, 20).All(firstCopy.ContainsKey), "the first copy published rows 1 to 20");
+
+            // changes between the two attempts, also of rows the first copy published: deleted, and moved to another key
             await Db.ExecuteAsync(@"
-                UPDATE ts_stop SET v = 'changed' WHERE id <= 10;
+                UPDATE ts_stop SET v = 'changed' WHERE id BETWEEN 11 AND 20;
+                DELETE FROM ts_stop WHERE id <= 5;
+                UPDATE ts_stop SET id = 2006 WHERE id = 6;
                 DELETE FROM ts_stop WHERE id > 1990;
                 INSERT INTO ts_stop VALUES (3000, 'new');");
 
@@ -684,16 +700,9 @@ namespace PgOutput2Json.IntegrationTests
                 await Wait.UntilAsync(async () => await CountSyncSlotsAsync("ts_stop") == 0, "the sync slot dropped");
             }
 
-            // the rows copied by the first attempt and deleted since stay at the output: a copy cannot delete
-            var expected = await ReadTableAsync("ts_stop");
-            var actual = Apply(publisher.Messages, "public.ts_stop");
-
-            foreach (var id in actual.Keys.Where(id => id > 1990 && id <= 2000).ToList())
-            {
-                actual.Remove(id);
-            }
-
-            AssertSameRows(expected, actual, "ts_stop");
+            // the sync slot of the first copy sends the deletes and the key change after the second copy:
+            // no row of the first copy stays at the output
+            AssertSameRows(await ReadTableAsync("ts_stop"), Apply(publisher.Messages, "public.ts_stop"), "ts_stop");
         }
 
         [TestMethod]

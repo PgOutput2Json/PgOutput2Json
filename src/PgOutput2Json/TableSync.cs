@@ -306,31 +306,16 @@ namespace PgOutput2Json
                 PgOutputReplicationSlot slot;
                 ulong position; // the end of everything published for the table, by the copy or from the slot
 
-                var resumeFrom = entry.State == TableSyncState.StateCopied
+                // the sync slot of an earlier attempt: after a copy, it has the table's changes since the copy's snapshot;
+                // during one, it has them since the snapshot of the copy that did not finish
+                var slotPosition = entry.State is TableSyncState.StateCopied or TableSyncState.StateCopying
                     ? await GetSlotPositionAsync(slotName, token).ConfigureAwait(false)
                     : null;
 
-                if (resumeFrom != null)
+                // copies the table from a snapshot; after an error the copy continues with the chunks that were not
+                // confirmed, with new publishers, as long as the snapshot can be imported
+                async Task CopyAsync(string snapshotName)
                 {
-                    slot = new PgOutputReplicationSlot(slotName);
-                    position = resumeFrom.Value;
-
-                    _logger?.LogInformation("Resuming the sync of table {Table} from slot {Slot}", table.TableName, slotName);
-                }
-                else
-                {
-                    // start from zero: what an unfinished copy left at the publisher is published again
-                    await DropSlotAsync(slotName, token).ConfigureAwait(false);
-
-                    await SetStateAsync(entry, table, TableSyncState.StateCopying, 0, token).ConfigureAwait(false);
-
-                    // the exported snapshot lives until the next command on this connection
-                    var created = await connection.CreatePgOutputReplicationSlot(slotName,
-                                                                                 _options.UseTemporarySlot,
-                                                                                 LogicalSlotSnapshotInitMode.Export,
-                                                                                 cancellationToken: token)
-                        .ConfigureAwait(false);
-
                     _logger?.LogInformation("Copying table {Table}, RowFilter: {RowFilter}", table.TableName, table.RowFilter);
 
                     var progress = new CopyProgress();
@@ -348,7 +333,7 @@ namespace PgOutput2Json
                                                              _dataSource,
                                                              _jsonOptions,
                                                              table,
-                                                             created.SnapshotName!,
+                                                             snapshotName,
                                                              progress,
                                                              _logger,
                                                              token)
@@ -357,8 +342,6 @@ namespace PgOutput2Json
                         }
                         catch (Exception ex) when (ex is not SnapshotUnavailableException && !token.IsCancellationRequested)
                         {
-                            // the snapshot lives while this connection is open and idle: the copy continues
-                            // with the chunks that were not confirmed, with new publishers, as long as it can be imported
                             MetricsHelper.IncrementErrorCounter();
 
                             _logger.SafeLogError(ex, "Error copying table {Table} after {Rows} rows. Continuing from there in {Seconds} seconds...",
@@ -373,6 +356,50 @@ namespace PgOutput2Json
                     }
 
                     _logger?.LogInformation("Copied {Rows} rows of table {Table}", rows, table.TableName);
+                }
+
+                if (slotPosition != null && entry.State == TableSyncState.StateCopied)
+                {
+                    slot = new PgOutputReplicationSlot(slotName);
+                    position = slotPosition.Value;
+
+                    _logger?.LogInformation("Resuming the sync of table {Table} from slot {Slot}", table.TableName, slotName);
+                }
+                else if (slotPosition != null)
+                {
+                    // A copy that did not finish (a restart, or its snapshot was lost): the table is copied again, from
+                    // a new snapshot, and then the slot sends its changes from before that snapshot, since the snapshot
+                    // of the first copy. They are older than the copied rows, and the output applies them over those:
+                    // a row the first copy published, and that was deleted since, is deleted. Without the slot, the
+                    // second copy would leave it at the output.
+                    _logger?.LogInformation("Copying table {Table} again, then streaming its changes from slot {Slot} from {Lsn}",
+                        table.TableName, slotName, new NpgsqlLogSequenceNumber(slotPosition.Value));
+
+                    await using (var snapshot = await ExportSnapshotAsync(token).ConfigureAwait(false))
+                    {
+                        await CopyAsync(snapshot.Name).ConfigureAwait(false);
+                    }
+
+                    slot = new PgOutputReplicationSlot(slotName);
+                    position = slotPosition.Value;
+
+                    await SetStateAsync(entry, table, TableSyncState.StateCopied, position, token).ConfigureAwait(false);
+                }
+                else
+                {
+                    // the first copy, or the slot is gone: a new slot, and a copy from its snapshot
+                    await DropSlotAsync(slotName, token).ConfigureAwait(false);
+
+                    await SetStateAsync(entry, table, TableSyncState.StateCopying, 0, token).ConfigureAwait(false);
+
+                    // the exported snapshot lives until the next command on this connection
+                    var created = await connection.CreatePgOutputReplicationSlot(slotName,
+                                                                                 _options.UseTemporarySlot,
+                                                                                 LogicalSlotSnapshotInitMode.Export,
+                                                                                 cancellationToken: token)
+                        .ConfigureAwait(false);
+
+                    await CopyAsync(created.SnapshotName!).ConfigureAwait(false);
 
                     slot = created;
                     position = (ulong)created.ConsistentPoint;
@@ -601,7 +628,46 @@ namespace PgOutput2Json
         }
 
         /// <summary>
-        /// Drops the sync slots left behind by earlier runs, except those of the tables whose copy is done.
+        /// A snapshot exported by a transaction of its own, for a copy that continues a sync slot of an earlier attempt.
+        /// It can be imported while the transaction is open, until this is disposed.
+        /// </summary>
+        private sealed class ExportedSnapshot(NpgsqlConnection connection, string name) : IAsyncDisposable
+        {
+            public string Name { get; } = name;
+
+            public ValueTask DisposeAsync() => connection.DisposeAsync();
+        }
+
+        private async Task<ExportedSnapshot> ExportSnapshotAsync(CancellationToken token)
+        {
+            var cn = _dataSource.CreateConnection();
+
+            try
+            {
+                await cn.OpenAsync(token).ConfigureAwait(false);
+
+                // the transaction stays open and idle for the whole copy
+                using (var begin = new NpgsqlCommand("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL idle_in_transaction_session_timeout = 0", cn))
+                {
+                    await begin.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                }
+
+                using var export = new NpgsqlCommand("SELECT pg_export_snapshot()", cn);
+
+                var name = (string)(await export.ExecuteScalarAsync(token).ConfigureAwait(false))!;
+
+                return new ExportedSnapshot(cn, name);
+            }
+            catch
+            {
+                await cn.DisposeAsync().ConfigureAwait(false);
+                throw;
+            }
+        }
+
+        /// <summary>
+        /// Drops the sync slots left behind by earlier runs, except those of the tables that are being synced
+        /// (copying or copied): the sync continues from them.
         /// </summary>
         private async Task DropOrphanedSlotsAsync(CancellationToken token)
         {
@@ -632,7 +698,8 @@ namespace PgOutput2Json
                 {
                     if (!uint.TryParse(slotName.AsSpan(prefix.Length), out var oid)) continue;
 
-                    if (_entries.TryGetValue(oid, out var entry) && entry.State == TableSyncState.StateCopied) continue;
+                    // the slot of a table that is being synced has its changes since the snapshot of its copy
+                    if (_entries.TryGetValue(oid, out var entry) && entry.State is TableSyncState.StateCopied or TableSyncState.StateCopying) continue;
 
                     await DropSlotAsync(slotName, token).ConfigureAwait(false);
 

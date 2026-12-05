@@ -66,12 +66,12 @@ What to know:
 - **Copied rows.** They have `"c":"C"` and no position (`"w"` and `"n"` are 0). Upsert them by key, and leave them out of [deduplication](../deduplication/).
 - **Other tables are ahead.** While a table is synced, its changes are published later than the changes of the tables that are already streamed. Consumers that keep a deduplication watermark must keep it per table.
 - **An error at the output during the copy** does not start it again. The table is copied in chunks of 1000 pages (8 MB), and after the reconnect delay the copy continues with the chunks that were not confirmed, from the same snapshot: only the rows of the chunks it was in are published again (one per worker). This works while the sync slot's connection to PostgreSQL lives, which keeps the snapshot.
-- **A copy that loses its snapshot starts again from zero**: after a lost connection to PostgreSQL, or a restart of the listener. Its rows are published again. The copy only adds and replaces rows: a row published by the failed attempt and deleted before the second one stays at the output.
+- **A copy that loses its snapshot is copied again**: after a lost connection to PostgreSQL, or a restart of the listener. The table is copied again from a new snapshot, so its rows are published again. The sync slot is kept: after the second copy it sends the table's changes since the snapshot of the first copy, which are older than the copied rows. Applied in order over them, they end in the table's rows: a row the first copy published and that was deleted (or moved to another key) since is deleted. Until the table is synced, a row can show an older version for a moment. The stores take this as it comes; a consumer of a message output that upserts the rows by key and applies the deletes ends in the same rows.
 - **A table published while the listener runs** is synced without a restart. The listener learns about it from its first change.
 - **Inheritance.** A publication of a parent table publishes its children as tables of their own, so the copy of the parent has only the parent's own rows. A partitioned table published through its root is copied partition by partition, under the root's name.
 - **Row filters and column lists** of the publications apply to the copy. A table in several publications is copied once; a row is copied if the row filter of any of those publications accepts it.
 - **Resources.** Each table being synced uses one replication slot and two connections, on top of the main stream. Size `max_replication_slots` and `max_wal_senders` for that. A long copy keeps its snapshot open, which holds back vacuum.
-- **Sync slots.** They are named `<slot>_sync_<table oid>` and are dropped when the table is synced. Slots left behind by a crash are dropped on the next start. If you drop the main slot for good, drop its sync slots too.
+- **Sync slots.** They are named `<slot>_sync_<table oid>` and are dropped when the table is synced. After a stop, the slot of a table that is being synced is used again on the next start; other slots left behind are dropped. If you drop the main slot for good, drop its sync slots too.
 
 ### Parallel copy of a table
 
@@ -88,7 +88,7 @@ With a permanent replication slot, the library keeps one row per published table
 | State | Meaning |
 |---|---|
 | `init` | The table needs its copy. |
-| `copying` | The copy is running. After a restart it starts again from zero. |
+| `copying` | The copy is running. After a restart the table is copied again, and the sync slot then sends its changes since the snapshot of the first copy. |
 | `copied` | The copy is done and the sync slot holds the position. After a restart the sync continues from there, without a new copy. |
 | `ready` | The table is streamed by the main stream. |
 
