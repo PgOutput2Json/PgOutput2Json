@@ -363,12 +363,13 @@ namespace PgOutput2Json.IntegrationTests.Outputs
         /// <summary>
         /// The broker closes the connections in the middle of a stream of changes: the batch fails, the listener connects
         /// again and goes on after the last message in the stream. Every row is in the stream once, in order, without a gap.
+        /// The rows are inserted until the end, so that a batch is being published when the connections close. A close
+        /// between two batches fails nothing (the next batch makes a new producer), and the connections are closed again.
         /// </summary>
         [TestMethod]
         public async Task Deduplication_should_leave_no_gap_when_the_connection_drops()
         {
             const string name = "om_dedup_drop";
-            const int rows = 3000;
 
             var rabbitMq = await Containers.GetRabbitMqAsync();
 
@@ -398,35 +399,72 @@ namespace PgOutput2Json.IntegrationTests.Outputs
                 })
                 .WithBatchSize(500);
 
+            var rows = 0;
+
+            using var stopInserts = new System.Threading.CancellationTokenSource();
+
             try
             {
                 await using (new RunningListener(builder))
                 {
-                    // one transaction each, while the connections are closed
+                    // one transaction each, until the end
                     var inserts = Task.Run(async () =>
                     {
-                        for (var i = 1; i <= rows; i++) await Db.ExecuteAsync($"INSERT INTO {name} VALUES ({i}, 'a')");
+                        while (!stopInserts.IsCancellationRequested)
+                        {
+                            await Db.ExecuteAsync($"INSERT INTO {name} VALUES ({rows + 1}, 'a')");
+
+                            System.Threading.Volatile.Write(ref rows, rows + 1);
+                        }
                     });
-
-                    await ReadIdsAsync(system, name, 300);
-
-                    var closed = await rabbitMq.ExecAsync(["rabbitmqctl", "close_all_connections", "test"]);
-
-                    Assert.AreEqual(0, closed.ExitCode, closed.Stderr);
-
-                    await inserts;
-
-                    await Wait.UntilAsync(() => logs.Contains(Microsoft.Extensions.Logging.LogLevel.Error, "Error in replication listener"), "the failed batch");
-
-                    var stream = await StreamSystem.Create(CreateConfig());
 
                     try
                     {
-                        await ReadIdsAsync(stream, name, rows);
+                        await ReadIdsAsync(system, name, 300);
+
+                        for (var attempt = 1; ; attempt++)
+                        {
+                            // the connections of this test too
+                            var closed = await rabbitMq.ExecAsync(["rabbitmqctl", "close_all_connections", "test"]);
+
+                            Assert.AreEqual(0, closed.ExitCode, closed.Stderr);
+
+                            try
+                            {
+                                // the messages in flight fail when the client gives up on their confirmations, after about 20 s
+                                await Wait.UntilAsync(() => logs.Contains(Microsoft.Extensions.Logging.LogLevel.Error, "Error in replication listener"), "the failed batch", 60);
+                                break;
+                            }
+                            catch (System.TimeoutException) when (attempt < 3)
+                            {
+                                // closed between two batches
+                            }
+                        }
+
+                        var stream = await StreamSystem.Create(CreateConfig());
+
+                        try
+                        {
+                            // rows the listener publishes after it connected again
+                            await ReadIdsAsync(stream, name, System.Threading.Volatile.Read(ref rows) + 300);
+
+                            stopInserts.Cancel();
+
+                            await inserts;
+
+                            // and every row, before the listener stops
+                            await ReadIdsAsync(stream, name, rows);
+                        }
+                        finally
+                        {
+                            await stream.Close();
+                        }
                     }
                     finally
                     {
-                        await stream.Close();
+                        stopInserts.Cancel();
+
+                        await inserts;
                     }
                 }
 
