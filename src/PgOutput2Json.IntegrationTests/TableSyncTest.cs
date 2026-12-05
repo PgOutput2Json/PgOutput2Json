@@ -294,12 +294,16 @@ namespace PgOutput2Json.IntegrationTests
 
         [TestMethod]
         [DataRow("ts_ty", JsonWriteMode.Compact,
+            """["public.ts_ty",["id",1,23,-1,null,1],["mood",0,MOOD,-1,"ts_ty_mood",0],["moods",0,MOODS,-1,"_ts_ty_mood",0],["ints",0,INTS,-1,"_int4",0],["code",0,CODE,-1,"text",0],["t",0,25,-1,null,0]]""",
             """["public.ts_ty",["id",1,23],["mood",0,MOOD,-1,"ts_ty_mood"],["moods",0,MOODS,-1,"_ts_ty_mood"],["ints",0,INTS,-1,"_int4"],["code",0,CODE,-1,"text"],["t",0,25]]""")]
         [DataRow("ts_tyd", JsonWriteMode.Default,
+            """{"tableName":"public.ts_tyd","columns":[{"name":"id","isKey":true,"dataType":23,"notNull":true},{"name":"mood","isKey":false,"dataType":MOOD,"typeName":"ts_ty_mood","notNull":false},""" +
+            """{"name":"moods","isKey":false,"dataType":MOODS,"typeName":"_ts_ty_mood","notNull":false},{"name":"ints","isKey":false,"dataType":INTS,"typeName":"_int4","notNull":false},""" +
+            """{"name":"code","isKey":false,"dataType":CODE,"typeName":"text","notNull":false},{"name":"t","isKey":false,"dataType":25,"notNull":false}]}""",
             """{"tableName":"public.ts_tyd","columns":[{"name":"id","isKey":true,"dataType":23},{"name":"mood","isKey":false,"dataType":MOOD,"typeName":"ts_ty_mood"},""" +
             """{"name":"moods","isKey":false,"dataType":MOODS,"typeName":"_ts_ty_mood"},{"name":"ints","isKey":false,"dataType":INTS,"typeName":"_int4"},""" +
             """{"name":"code","isKey":false,"dataType":CODE,"typeName":"text"},{"name":"t","isKey":false,"dataType":25}]}""")]
-        public async Task Schema_should_have_the_name_of_a_type_that_is_not_built_in_in_the_copy_and_the_stream(string name, JsonWriteMode writeMode, string expected)
+        public async Task Schema_should_have_the_name_of_a_type_that_is_not_built_in_in_the_copy_and_the_stream(string name, JsonWriteMode writeMode, string expectedCopy, string expected)
         {
             // a domain has the name of its base type, as pgoutput sends it, also a domain of a domain
             await Db.ExecuteAsync($@"
@@ -317,7 +321,10 @@ namespace PgOutput2Json.IntegrationTests
 
             foreach (var (token, type) in new[] { ("MOODS", "ts_ty_mood[]"), ("MOOD", "ts_ty_mood"), ("INTS", "ts_ty_ints"), ("CODE", "ts_ty_code") })
             {
-                expected = expected.Replace(token, (await Db.ScalarAsync<uint>($"SELECT '{type}'::regtype::oid")).ToString());
+                var oid = (await Db.ScalarAsync<uint>($"SELECT '{type}'::regtype::oid")).ToString();
+
+                expected = expected.Replace(token, oid);
+                expectedCopy = expectedCopy.Replace(token, oid);
             }
 
             var publisher = new CollectingPublisherFactory();
@@ -341,8 +348,42 @@ namespace PgOutput2Json.IntegrationTests
                     (json.RootElement.TryGetProperty(property, out var schema) ? schema.GetRawText() : "-");
             }).ToArray();
 
-            // the copy and the stream send the same schema
-            CollectionAssert.AreEqual(new[] { $"C:{expected}", $"I:{expected}" }, schemas);
+            // the copy and the stream send the same schema, the copy with NOT NULL besides (pgoutput does not send it)
+            CollectionAssert.AreEqual(new[] { $"C:{expectedCopy}", $"I:{expected}" }, schemas);
+        }
+
+        [TestMethod]
+        public async Task Copied_schema_should_tell_the_columns_with_a_validated_not_null_constraint()
+        {
+            // a NOT VALID constraint (PostgreSQL 18) can leave nulls in the rows, and a column of a NOT NULL domain can
+            // still read as null: neither counts
+            var notValid = Containers.PgMajorVersion >= 18;
+
+            await Db.ExecuteAsync($@"
+                DO $$ BEGIN
+                    CREATE DOMAIN ts_nn_text AS text NOT NULL;
+                EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+                CREATE TABLE ts_nn (id int PRIMARY KEY, a text NOT NULL, b text, c text, d ts_nn_text,
+                                    e int GENERATED ALWAYS AS IDENTITY);
+                INSERT INTO ts_nn (id, a, c, d) VALUES (1, 'a', 'c', 'd');
+                {(notValid ? "ALTER TABLE ts_nn ADD CONSTRAINT ts_nn_c NOT NULL c NOT VALID;" : "")}
+                CREATE PUBLICATION ts_nn_pub FOR TABLE ts_nn;");
+
+            await Db.CreateSlotAsync("ts_nn_slot");
+
+            var publisher = new CollectingPublisherFactory();
+
+            await using (new RunningListener(CreateBuilder("ts_nn", publisher).WithJsonOptions(options => options.WriteMode = JsonWriteMode.Compact)))
+            {
+                await Wait.UntilAsync(() => publisher.Messages.Count >= 1, "the copied row");
+            }
+
+            using var json = JsonDocument.Parse(publisher.Messages[0].Json);
+
+            var notNull = json.RootElement.GetProperty("s").EnumerateArray().Skip(1)
+                .Select(column => $"{column[0].GetString()}:{column[5].GetInt32()}");
+
+            Assert.AreEqual("id:1 a:1 b:0 c:0 d:0 e:1", string.Join(" ", notNull));
         }
 
         [TestMethod]
