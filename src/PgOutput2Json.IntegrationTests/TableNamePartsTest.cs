@@ -29,7 +29,12 @@ namespace PgOutput2Json.IntegrationTests
             {
                 public override Task PublishAsync(JsonMessage message, CancellationToken token)
                 {
-                    owner.Lines.Enqueue($"{(message.IsTableSync ? "copy" : "stream")} {message.TableName} | {message.SchemaName} | {message.RelationName}");
+                    // a copied row by its change type: a sync worker also streams changes (IsTableSync) until the table is handed over
+                    using var json = System.Text.Json.JsonDocument.Parse(message.Json.ToString());
+
+                    var isCopy = json.RootElement.GetProperty("c").GetString() == "C";
+
+                    owner.Lines.Enqueue($"{(isCopy ? "copy" : "stream")} {message.TableName} | {message.SchemaName} | {message.RelationName}");
                     return Task.CompletedTask;
                 }
 
