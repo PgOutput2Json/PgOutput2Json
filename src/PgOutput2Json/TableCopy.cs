@@ -641,7 +641,12 @@ SELECT
             UNION ALL
             SELECT t.typname, t.typtype, t.typbasetype FROM pg_type t JOIN base b ON t.oid = b.typbasetype WHERE b.typtype = 'd')
         SELECT typname::text FROM base WHERE typtype <> 'd')
-    END AS type_name
+    END AS type_name,
+    -- a NOT NULL constraint of the column that is validated (PostgreSQL 18 has NOT VALID ones, with attnotnull set);
+    -- not that of a domain, whose column can still read as null
+    a.attnotnull AND NOT EXISTS (
+        SELECT 1 FROM pg_constraint n
+        WHERE n.conrelid = a.attrelid AND n.contype = 'n' AND n.conkey[1] = a.attnum AND NOT n.convalidated) AS not_null
 FROM pg_attribute a
 JOIN pg_class c ON c.oid = a.attrelid
 WHERE
@@ -671,6 +676,7 @@ ORDER BY
                     TypeModifier = reader.GetInt32(2),
                     IsKey = reader.GetBoolean(3),
                     TypeName = reader.GetValue(4) as string,
+                    IsNotNull = reader.GetBoolean(5),
                     IsPartitionKey = partitionKeyCols != null && partitionKeyCols.Contains(colName),
                 });
             }
@@ -737,6 +743,10 @@ ORDER BY
                     json.Append('"');
                 }
 
+                // only the copy knows it, so it is always there: a schema without it does not know
+                json.Append(",\"notNull\":");
+                json.Append(col.IsNotNull ? "true" : "false");
+
                 json.Append('}');
                 i++;
             }
@@ -769,11 +779,10 @@ ORDER BY
 
                 JsonUtils.EscapeText(json, col.DataTypeId.ToString());
 
-                if (col.TypeModifier != -1 || col.TypeName != null)
-                {
-                    json.Append(',');
-                    JsonUtils.EscapeText(json, col.TypeModifier.ToString());
-                }
+                // every element, so that the last one, NOT NULL (1/0), is always the sixth: only the copy knows it,
+                // and a schema without it does not know
+                json.Append(',');
+                JsonUtils.EscapeText(json, col.TypeModifier.ToString());
 
                 if (col.TypeName != null)
                 {
@@ -781,6 +790,13 @@ ORDER BY
                     JsonUtils.EscapeText(json, col.TypeName);
                     json.Append('"');
                 }
+                else
+                {
+                    json.Append(",null");
+                }
+
+                json.Append(',');
+                json.Append(col.IsNotNull ? '1' : '0');
 
                 json.Append(']');
             }

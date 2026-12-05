@@ -69,6 +69,8 @@ With `.WithJsonOptions(o => o.WriteMode = JsonWriteMode.Compact)`, `"k"` and `"r
                        // type name (only for types that are not built in)
 ```
 
+The schema of the initial data copy has a sixth element in each column: `1` if the column has a NOT NULL constraint, `0` if not. The type modifier and the type name are then always there, `-1` and `null` when the column has none: `["id", 1, 23, -1, null, 1]`. Without compact mode the copy's `"schema"` has `"notNull": true` or `false` in each column. It tells the table as of the copy's snapshot. The changes from the WAL do not have it, because PostgreSQL does not send it: a schema without it does not tell, and a later `ALTER TABLE ... DROP NOT NULL` does not show up in it. A constraint that is not validated (`NOT VALID`, PostgreSQL 18) does not count, nor does the NOT NULL of a domain: such a column can still have nulls.
+
 The schema is not repeated in every message. It comes with the first row of a table after the listener connects, and again after the table changes. After a reconnect it is not always repeated for every table. **Consumers must remember the last schema per table** and decode rows with it, as the SQLite, MongoDB and DynamoDB adapters do. A consumer that starts reading in the middle of a stream must already know the schema, for example from its own store.
 
 Partitioned outputs (Kafka topics with more than one partition, RabbitMQ super streams, and Azure Event Hubs with partition-key columns) spread the rows of a table across partitions, so the schema lands only in the partition of the row it comes with. Consumers must therefore share the last schema per table across all partitions, for example in a common store.
