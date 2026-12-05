@@ -356,6 +356,7 @@ namespace PgOutput2Json
                     TypeName = col.TypeName,
                     IsKey = col.IsKey,
                     IsPartitionKey = col.IsPartitionKey,
+                    IsNotNull = col.IsNotNull,
                 });
             }
 

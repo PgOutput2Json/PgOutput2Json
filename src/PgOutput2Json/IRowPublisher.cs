@@ -84,6 +84,13 @@ namespace PgOutput2Json
 
         /// <summary>One of the partition key columns of the table (<see cref="PgOutput2JsonBuilder.WithPartitionKeyFields"/>).</summary>
         public bool IsPartitionKey { get; init; }
+
+        /// <summary>
+        /// True if the column has a validated NOT NULL constraint, false if not, as of the snapshot of the initial data copy;
+        /// null when it is not known: the rows of the stream, since pgoutput does not send it. The NOT NULL of a domain
+        /// does not count.
+        /// </summary>
+        public bool? IsNotNull { get; init; }
     }
 
     /// <summary>
