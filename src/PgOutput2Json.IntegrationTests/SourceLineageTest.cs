@@ -45,10 +45,12 @@ namespace PgOutput2Json.IntegrationTests
 
             var messages = publisher.Messages;
 
-            // the copied row: the lowest key of the epoch
+            // the copied row: the key of the sync slot's position, below the changes after the copy
             Assert.AreEqual("C", Change(messages[0]));
-            StringAssert.Contains(messages[0].Json, "\"w\":0,\"n\":0,\"e\":0,\"tl\":0");
-            Assert.AreEqual((0U, 0U), (messages[0].Epoch, messages[0].Timeline));
+            Assert.IsTrue(messages[0].TxFinalLsn > 0);
+            StringAssert.Contains(messages[0].Json, $"\"w\":{messages[0].TxFinalLsn},\"n\":0,\"e\":0,\"tl\":1");
+            Assert.AreEqual((0U, 1U, 0UL), (messages[0].Epoch, messages[0].Timeline, messages[0].MessageNo));
+            Assert.IsTrue(messages[1].TxFinalLsn > messages[0].TxFinalLsn);
 
             // the test server never was a standby: timeline 1, and the first system identifier of the slot: epoch 0
             foreach (var message in messages.Skip(1))
@@ -108,7 +110,7 @@ namespace PgOutput2Json.IntegrationTests
             var messages = publisher.Messages;
 
             Assert.AreEqual(2, messages.Count, "the table must not be copied again");
-            Assert.AreEqual((0U, 0U), (messages[0].Epoch, messages[0].Timeline));
+            Assert.AreEqual((0U, 1U), (messages[0].Epoch, messages[0].Timeline));
             Assert.AreEqual("I", Change(messages[1]));
             Assert.AreEqual((1U, 1U), (messages[1].Epoch, messages[1].Timeline));
             StringAssert.Contains(messages[1].Json, "\"e\":1,\"tl\":1");

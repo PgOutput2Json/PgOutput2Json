@@ -16,7 +16,7 @@ A table is created the first time one of its rows arrives, as a `ReplacingMergeT
 
 ClickHouse is slow at updating and deleting rows, so the output never does either. Every change is inserted as a new row, with three extra columns:
 
-- `_version`: the [deduplication key](../../deduplication/) of the change in one number, in the order of the key: `e * 2^120 + tl * 2^104 + w * 2^40 + n` (8 bits for the epoch, 16 for the timeline, 64 for the LSN, 40 for the message number). A copied row has `e * 2^120`, the lowest version of its epoch. An epoch above 255 or a timeline above 65,535 does not fit: the output then fails every batch with an error.
+- `_version`: the [deduplication key](../../deduplication/) of the change in one number, in the order of the key: `e * 2^120 + tl * 2^104 + w * 2^40 + n` (8 bits for the epoch, 16 for the timeline, 64 for the LSN, 40 for the message number). A copied row has the version of the position where the table's changes continue after the copy: below every change after it, and above the rows of an earlier copy or sync of the table. An epoch above 255 or a timeline above 65,535 does not fit: the output then fails every batch with an error.
 - `_deleted`: 1 if the change is a delete.
 - `_synced_at`: when ClickHouse wrote the row, in UTC. It shows how far behind the copy is, and lets a materialized view process only the new rows. A change that PostgreSQL replays is written again, with a new time.
 
