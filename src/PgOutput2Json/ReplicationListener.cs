@@ -379,7 +379,6 @@ namespace PgOutput2Json
                                 // the batch is confirmed at the commit of this transaction
                                 if (_options.ConfirmOnTransactionBoundary && state.InTransaction)
                                 {
-                                    WarnOfLargeBatch(_logger, state.UnconfirmedCount, _options.BatchSize);
                                     continue;
                                 }
 
@@ -499,18 +498,6 @@ namespace PgOutput2Json
                         "and may be routed to a different partition. Use primary key columns for partitioning, or set REPLICA IDENTITY FULL on the table.",
                         partitionCol, tableName);
                 }
-            }
-        }
-
-        /// <summary>
-        /// A batch that waits for the commit of a large transaction holds all of it at the publisher: told once, at ten
-        /// times the batch size.
-        /// </summary>
-        internal static void WarnOfLargeBatch(ILogger? logger, int unconfirmedCount, int batchSize)
-        {
-            if (unconfirmedCount == batchSize * 10)
-            {
-                logger.SafeLogWarn("A batch of {Count} messages waits for the end of a transaction (ConfirmOnTransactionBoundary): the output holds all of them until it is confirmed", unconfirmedCount);
             }
         }
 

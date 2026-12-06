@@ -581,17 +581,10 @@ namespace PgOutput2Json
 
                                     lastWalEnd = msg.WalEnd;
 
-                                    if (++unconfirmed >= _options.BatchSize)
+                                    // with ConfirmOnTransactionBoundary, at the commit
+                                    if (++unconfirmed >= _options.BatchSize && !_options.ConfirmOnTransactionBoundary)
                                     {
-                                        // with ConfirmOnTransactionBoundary, at the commit
-                                        if (_options.ConfirmOnTransactionBoundary)
-                                        {
-                                            ReplicationListener.WarnOfLargeBatch(_logger, unconfirmed, _options.BatchSize);
-                                        }
-                                        else
-                                        {
-                                            await ConfirmAsync().ConfigureAwait(false);
-                                        }
+                                        await ConfirmAsync().ConfigureAwait(false);
                                     }
                                 }
                                 continue;
