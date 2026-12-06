@@ -160,30 +160,35 @@ namespace PgOutput2Json.RabbitMqStreams
         public async override Task PublishAsync(JsonMessage jsonMsg, CancellationToken token)
         {
             // the message keeps its bytes until it is confirmed, so they are its own; made without a string of the JSON
-            var msg = new Message(Utf8Buffer.ToArray(jsonMsg.Json))
+            var body = Utf8Buffer.ToArray(jsonMsg.Json);
+
+            var messageId = _options.WriteTableNameToMessageKey
+                ? string.Join("", jsonMsg.TableName, jsonMsg.KeyKolValue.ToString())
+                : jsonMsg.KeyKolValue.ToString();
+
+            var msg = new Message(body)
             {
-                Properties = new RabbitMQ.Stream.Client.AMQP.Properties
-                {
-                    MessageId = _options.WriteTableNameToMessageKey
-                        ? string.Join("", jsonMsg.TableName, jsonMsg.KeyKolValue.ToString())
-                        : jsonMsg.KeyKolValue.ToString(),
-                },
+                Properties = new RabbitMQ.Stream.Client.AMQP.Properties { MessageId = messageId },
             };
 
-            if (jsonMsg.PartitionKolValue.Length > 0)
+            var partitionKey = jsonMsg.PartitionKolValue.Length > 0 ? jsonMsg.PartitionKolValue.ToString() : null;
+
+            if (partitionKey != null)
             {
                 msg.ApplicationProperties = new RabbitMQ.Stream.Client.AMQP.ApplicationProperties
                 {
-                    { ApplicationProperties.PartitionKey, jsonMsg.PartitionKolValue.ToString() }
+                    { ApplicationProperties.PartitionKey, partitionKey }
                 };
             }
 
-            // what the message takes in a publish frame: its publishing id and length besides its own size
-            var frameBytes = msg.Size + FrameBytesPerMessage;
+            // What the message takes in a publish frame, at most: not Message.Size, which boxes three properties on
+            // every call (the client asks for it once more for each list), but its parts and an upper bound of the AMQP
+            // encoding around them. Never less than the client counts, so a list cut by it is one the client takes.
+            var frameBytes = FrameBytes(body, messageId, partitionKey);
 
             if (frameBytes + FrameHeaderBytes > _options.MaxFrameSize)
             {
-                throw new InvalidOperationException($"A message of {msg.Size} bytes of table {jsonMsg.TableName} does not fit in a frame of the stream (MaxFrameSize, {_options.MaxFrameSize}): raise stream.frame_max on the server, and MaxFrameSize with it");
+                throw new InvalidOperationException($"A message of {body.Length} bytes of table {jsonMsg.TableName} does not fit in a frame of the stream (MaxFrameSize, {_options.MaxFrameSize}): raise stream.frame_max on the server, and MaxFrameSize with it");
             }
 
             var producer = await EnsureProducerAsync().ConfigureAwait(false);
@@ -393,6 +398,17 @@ namespace PgOutput2Json.RabbitMqStreams
         // publishing id and length
         internal const int FrameHeaderBytes = 4 + 2 + 2 + 1 + 4;
         internal const int FrameBytesPerMessage = 8 + 4;
+
+        // the AMQP sections of a message besides the bytes of its body, message id and partition key: the descriptors,
+        // type codes and lengths of the data, the 13 properties (all null but the message id) and the one application
+        // property, about 80 bytes
+        internal const int AmqpBytesPerMessage = 128;
+
+        internal static int FrameBytes(byte[] body, string messageId, string? partitionKey) => body.Length
+            + Encoding.UTF8.GetByteCount(messageId)
+            + (partitionKey == null ? 0 : Encoding.UTF8.GetByteCount(partitionKey))
+            + AmqpBytesPerMessage
+            + FrameBytesPerMessage;
 
         private int _unconfirmedCount = 0;
         private TaskCompletionSource? _confirmationTaskCompletionSource;
