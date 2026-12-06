@@ -3,17 +3,17 @@ title: Redis
 description: Publish PostgreSQL changes to Redis streams or Pub/Sub channels with PgOutput2Json.Redis.
 ---
 
-PgOutput2Json supports publishing JSON messages to Redis streams (default) or Pub/Sub channels.
+PgOutput2Json.Redis publishes the changes as JSON messages to Redis streams (the default) or Pub/Sub channels.
 
 > **Important:** First set up PostgreSQL as described in [Getting started](../../getting-started/).
 
-## Set Up Redis
+## Set up Redis
 
-Make sure you have a Redis instance running and accessible to your .NET application. This example assumes Redis is running locally on the default port `6379`.
+You need a Redis server that your application can reach. This example uses one on localhost, on the default port `6379`.
 
-## Create .NET Worker Service
+## Create a .NET Worker Service
 
-Set up a new **.NET Worker Service** and add the following package reference:
+Create a .NET Worker Service project and add the following package reference:
 
 ```
 dotnet add package PgOutput2Json.Redis
@@ -55,7 +55,7 @@ public class Worker : BackgroundService
 }
 ```
 
-JSON messages will be published to the specified Redis stream. If a stream name suffix is specified, the stream or channel name becomes dynamic, using the format: `stream_name:schema.table:partition`.
+The messages are published to the stream of `options.StreamName`. If a stream name suffix is specified, the stream or channel name becomes dynamic, using the format: `stream_name:schema.table:partition`.
 
 > **Note:** The table name is always qualified with the schema using the `.` character.
 

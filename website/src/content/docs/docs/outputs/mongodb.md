@@ -3,10 +3,9 @@ title: MongoDB
 description: Copy changed PostgreSQL rows to MongoDB collections with PgOutput2Json.MongoDb.
 ---
 
-PgOutput2Json supports copying modified PostgreSQL rows to MongoDB collections. By default, rows are copied only when they change, using logical replication.
-Optionally, initial data copy can be enabled with `WithInitialDataCopy(true)` when configuring the builder.
+PgOutput2Json.MongoDb copies PostgreSQL rows to MongoDB collections when they change. To copy the rows that are already in the tables as well, turn on the initial data copy with `WithInitialDataCopy(true)`.
 
-The PgOutput2Json library will create the MongoDB database if it does not already exist, along with one collection for each table included in logical replication. Collections are created the first time a row belonging to the respective table is changed. Additionally, one unique index is created for each collection, covering the fields that are a part of the primary key. A key field that is an array is stored as its JSON text (`["a","b"]`): a unique index on an array field indexes each element, so two rows whose keys share an element would be duplicates.
+The output creates the database if it does not exist, and a collection for each table of the publication when it gets the first row of the table, with a unique index on the key fields. A key field that is an array is stored as its JSON text (`["a","b"]`): a unique index on an array field indexes each element, so two rows whose keys share an element would be duplicates.
 
 A table of the `public` schema gives its name to its collection (`orders`), a table of another schema is named `schema.table` (`sales.orders`). Set `options.GetTableName` to choose the names yourself: it gets the schema and the table name apart, for example `options.GetTableName = (schema, table) => $"{schema}_{table}";`. Two PostgreSQL tables with the same collection name are an error. Versions before 2.2 named the collections `schema__table` (`public__orders`): after the upgrade the rows go into the collections with the new names, which start empty. To keep the old names, set `options.GetTableName = (schema, table) => $"{schema}__{table}";`.
 
@@ -20,13 +19,13 @@ A changed row replaces its document (found by the key), so the document has exac
 
 ## Create a .NET Worker Service
 
-Set up a new **.NET Worker Service** and add the following package reference:
+Create a .NET Worker Service project and add the following package reference:
 
 ```
 dotnet add package PgOutput2Json.MongoDb
 ```
 
-In your `Worker.cs`, use the following code to configure change propagation to MongoDB:
+In your `Worker.cs`, add the following code:
 
 ```csharp
 using PgOutput2Json;

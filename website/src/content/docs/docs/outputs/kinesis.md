@@ -3,19 +3,19 @@ title: Amazon Kinesis
 description: Publish PostgreSQL changes to Amazon Kinesis with PgOutput2Json.Kinesis. Delivery is at-least-once.
 ---
 
-PgOutput2Json supports pushing row changes as JSON messages to Amazon Kinesis.
+PgOutput2Json.Kinesis publishes the changes as JSON messages to Amazon Kinesis.
 
 > **Important:** First set up PostgreSQL as described in [Getting started](../../getting-started/).
 
 ## Create a .NET Worker Service
 
-Set up a new **.NET Worker Service** and add the following package reference:
+Create a .NET Worker Service project and add the following package reference:
 
 ```
 dotnet add package PgOutput2Json.Kinesis
 ```
 
-In your `Worker.cs`, use the following code to configure change propagation to Amazon Kinesis:
+In your `Worker.cs`, add the following code:
 
 ```csharp
 using PgOutput2Json;
@@ -58,12 +58,7 @@ public class Worker : BackgroundService
 
 The Kinesis adapter delivers at-least-once, like the other message outputs: after a failure or a restart, the changes PostgreSQL replays are sent to Kinesis again.
 
-Consumers of the Kinesis stream must therefore be prepared for duplicated messages and filter them out, using the deduplication key carried by every message:
-
-- `w` — the transaction final LSN of the change event
-- `n` — the message number within the transaction
-
-The key `(e, tl, w, n)` uniquely identifies a change event. A consumer that remembers the highest key it processed, per table and shard, can skip anything at or below it.
+Consumers of the stream must therefore filter out the duplicates, with the deduplication key that every message carries: the epoch of the source (`e`), the timeline of the transaction (`tl`), the transaction final LSN (`w`) and the message number within the transaction (`n`). The key `(e, tl, w, n)` identifies a change; the rows of the initial data copy of a table share one (see [Delivery and deduplication](../../deduplication/)). A consumer that remembers the highest key it processed, per table and shard, can skip anything at or below it.
 
 ### Records out of order after a rejected record
 

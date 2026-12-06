@@ -16,13 +16,13 @@ max_wal_senders = 10
 max_replication_slots = 10
 ```
 
-Other necessary settings usually have appropriate default values for a basic setup.
+The defaults of the other settings are enough for a basic setup.
 
-> **Note:** PostgreSQL must be **restarted** after modifying this setting.
+> **Note:** PostgreSQL must be restarted after changing this setting.
 
-## Create a Replication User
+## Create a replication user
 
-Next, create a user in PostgreSQL that will be used for replication. Run the following SQL command:
+Create a user for replication:
 
 ```sql
 CREATE USER pgoutput2json WITH
@@ -30,15 +30,11 @@ CREATE USER pgoutput2json WITH
     REPLICATION;
 ```
 
-If you are connecting from a remote machine, don't forget to modify `pg_hba.conf` to allow non-local connections for this user. After modifying `pg_hba.conf`, apply the changes by either:
+If the worker connects from another machine, allow this user's connections in `pg_hba.conf`, then reload the configuration: send `SIGHUP` to the PostgreSQL process, run `pg_ctl reload`, or run `SELECT pg_reload_conf();`.
 
-- Sending a **SIGHUP** to the PostgreSQL process
-- Running `pg_ctl reload`
-- Or executing: `SELECT pg_reload_conf();`
+## Create a publication
 
-## Create a Publication
-
-Now, connect to the target database and create a publication to specify which tables and actions should be replicated:
+Connect to the database that has the tables, and create a publication with the tables and the changes to replicate:
 
 ```sql
 CREATE PUBLICATION my_publication
@@ -50,7 +46,7 @@ In the example code below, we'll assume the database name is `my_database`.
 
 ## Create a .NET Worker Service
 
-Set up a new **.NET Worker Service** and add the `PgOutput2Json` package:
+Create a .NET Worker Service project and add the `PgOutput2Json` package:
 
 ```
 dotnet add package PgOutput2Json
@@ -88,7 +84,7 @@ public class Worker : BackgroundService
 }
 ```
 
-> **Note:** This example uses a **temporary replication slot**, meaning it won’t capture changes made while the worker was stopped. See [Permanent replication slots](../replication-slots/).
+> **Note:** This example uses a temporary replication slot, so it does not get the changes made while the worker was stopped. See [Permanent replication slots](../replication-slots/).
 
 ## Next
 

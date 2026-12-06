@@ -8,10 +8,8 @@ PostgreSQL 10+ ships with a built-in logical decoding plugin called `pgoutput`, 
 `PgOutput2Json`:
 
 1. Connects to a replication slot via `pgoutput`
-2. Converts change events into clean JSON
-3. Sends them to your application or a supported message broker
-
-No extra plugins needed — `pgoutput` comes with PostgreSQL by default.
+2. Converts the changes to JSON
+3. Sends them to your application, or to an output: a message broker, a webhook or a database
 
 PgOutput2Json needs **PostgreSQL 14 or newer**, and is tested with versions 14 to 18. Row filters and column lists in publications need PostgreSQL 15.
 

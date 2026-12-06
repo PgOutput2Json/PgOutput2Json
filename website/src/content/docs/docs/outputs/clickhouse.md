@@ -3,8 +3,7 @@ title: ClickHouse
 description: Keep a copy of your PostgreSQL tables in ClickHouse with PgOutput2Json.ClickHouse.
 ---
 
-PgOutput2Json can keep a copy of your PostgreSQL tables in ClickHouse. By default, rows are copied only when they change, using logical replication.
-Optionally, initial data copy can be enabled with `WithInitialDataCopy(true)` when configuring the builder.
+PgOutput2Json.ClickHouse keeps a copy of your PostgreSQL tables in ClickHouse, written as the rows change. To copy the rows that are already in the tables as well, turn on the initial data copy with `WithInitialDataCopy(true)`.
 
 The output uses the HTTP interface of ClickHouse, and sends the rows as JSON, or in the faster RowBinary format if you turn it on (see [Insert format](#insert-format)). It needs no ClickHouse client library, and is tested with ClickHouse 26.10.
 
@@ -170,13 +169,13 @@ A `timestamp` (without time zone) is stored as a time of `options.TimestampTimeZ
 
 ## Create a .NET Worker Service
 
-Set up a new **.NET Worker Service** and add the following package reference:
+Create a .NET Worker Service project and add the following package reference:
 
 ```
 dotnet add package PgOutput2Json.ClickHouse
 ```
 
-In your `Worker.cs`, use the following code to configure change propagation to ClickHouse:
+In your `Worker.cs`, add the following code:
 
 ```csharp
 using PgOutput2Json;

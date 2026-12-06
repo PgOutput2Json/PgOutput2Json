@@ -3,11 +3,11 @@ title: Azure Event Hubs
 description: Publish PostgreSQL changes to Azure Event Hubs with PgOutput2Json.AzureEventHubs.
 ---
 
-PgOutput2Json supports pushing row changes as JSON messages to Azure Event Hubs.
+PgOutput2Json.AzureEventHubs publishes the changes as JSON messages to Azure Event Hubs.
 
 > **Important:** First set up PostgreSQL as described in [Getting started](../../getting-started/).
 
-## Connection String
+## Connection string
 
 You can obtain the Event Hubs connection string from the Azure portal:
 
@@ -16,16 +16,16 @@ You can obtain the Event Hubs connection string from the Azure portal:
 3. Select or create a policy with "Send" permissions
 4. Copy the connection string
 
-## Event Hub Creation
+## Create the event hub
 
-Make sure to create the Event Hub in your namespace before running the application. You can do this through:
+Create the event hub in your namespace before you start the application, for example with:
 
 - Azure portal
 - Azure CLI: `az eventhubs eventhub create --resource-group myResourceGroup --namespace-name myNamespace --name my-eventhub`
 - ARM templates
 - Terraform
 
-## Partitioning Strategy
+## Partitioning strategy
 
 The publisher chooses the partition of every event itself (murmur2, as the Kafka output does). By default it hashes the table name, so all the rows of a table go to one partition, in the order of the changes, and the tables are spread over the partitions. With partition-key columns configured for a table (`WithPartitionKeyFields`), it hashes the values of those columns instead, so the rows of the table are spread over the partitions.
 
@@ -35,13 +35,13 @@ Up to version 2.0.1, the partition of a table without partition-key columns was 
 
 ## Create a .NET Worker Service
 
-Set up a new **.NET Worker Service** and add the following package reference:
+Create a .NET Worker Service project and add the following package reference:
 
 ```
 dotnet add package PgOutput2Json.AzureEventHubs
 ```
 
-In your `Worker.cs`, use the following code to configure change propagation to Azure Event Hubs:
+In your `Worker.cs`, add the following code:
 
 ```csharp
 using PgOutput2Json;
@@ -84,4 +84,4 @@ public class Worker : BackgroundService
 }
 ```
 
-> **Note:** This example uses a **temporary replication slot**, meaning it won't capture changes made while the worker was stopped.
+> **Note:** This example uses a temporary replication slot, so it does not get the changes made while the worker was stopped.

@@ -3,19 +3,19 @@ title: Kafka
 description: Publish PostgreSQL changes to a Kafka topic with PgOutput2Json.Kafka, and its delivery guarantees.
 ---
 
-Kafka is supported out of the box and works similarly to the RabbitMQ integrations. PgOutput2Json will publish JSON messages directly to a Kafka topic.
+PgOutput2Json.Kafka publishes the changes as JSON messages to a Kafka topic.
 
 > **Important:** First set up PostgreSQL as described in [Getting started](../../getting-started/).
 
-## Set Up Kafka
+## Set up Kafka
 
-Ensure you have a running Kafka broker accessible to your .NET application. This example assumes Kafka is running locally on the default port `9092`.
+You need a Kafka broker that your application can reach. This example uses one on localhost, on the default port `9092`.
 
-Create a topic in Kafka named `my_topic`. You can do this using Kafka’s command-line tools or through a Kafka UI.
+Create a topic named `my_topic`, with Kafka's command-line tools or in a Kafka UI.
 
-## Create .NET Worker Service
+## Create a .NET Worker Service
 
-Set up a new **.NET Worker Service** and add the following package reference:
+Create a .NET Worker Service project and add the following package reference:
 
 ```
 dotnet add package PgOutput2Json.Kafka
@@ -55,9 +55,9 @@ public class Worker : BackgroundService
 }
 ```
 
-Once the service is running, any changes made to the tables listed in `my_publication` will be published to the `my_topic` topic in Kafka as JSON messages.
+While the service runs, the changes to the tables of `my_publication` are published to `my_topic` as JSON messages.
 
-## Delivery Guarantees
+## Delivery guarantees
 
 Messages are confirmed to PostgreSQL in batches, and only after Kafka has acknowledged every message in the batch. If the batch fails, it is not confirmed: the publisher reconnects and PostgreSQL replays the unconfirmed changes.
 
