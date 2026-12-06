@@ -123,6 +123,70 @@ namespace PgOutput2Json.IntegrationTests.Outputs
         }
 
         /// <summary>
+        /// A batch larger than the batch size (a large transaction with ConfirmOnTransactionBoundary) is inserted in
+        /// parts, so it is not held whole: a table inserts its rows once it has the batch size, or OutputBuffer.MaxBytes.
+        /// </summary>
+        [TestMethod]
+        public async Task Batch_larger_than_the_batch_size_should_be_inserted_in_parts()
+        {
+            const string name = "clk_cap";
+
+            var endpoint = await Containers.GetClickHouseEndpointAsync();
+
+            var factory = PgOutput2JsonBuilder.Create().UseClickHouse(options => Configure(options, endpoint)).MessagePublisherFactory!;
+
+            // the first message of a publisher has the schema, like the first change of a table on a connection
+            JsonMessage Insert(int id, bool schema)
+            {
+                var message = new JsonMessage { TxFinalLsn = 1000, MessageNo = (ulong)id, Epoch = 0, Timeline = 1 };
+
+                message.TableName = $"public.{name}";
+                message.SchemaName = "public";
+                message.RelationName = name;
+
+                message.Json.Append($"{{\"c\":\"I\",\"w\":1000,\"n\":{id},\"e\":0,\"tl\":1,")
+                    .Append(schema ? $"\"s\":[\"public.{name}\",[\"id\",1,23]]," : "")
+                    .Append($"\"r\":[{id}]}}");
+
+                return message;
+            }
+
+            async Task<int> CountAsync() => int.Parse(await QueryAsync(endpoint, $"SELECT count() FROM `{name}`"));
+
+            await using (var publisher = factory.CreateMessagePublisher(new ReplicationListenerOptions { BatchSize = 10 }, $"{name}_slot", null))
+            {
+                for (var i = 1; i <= 25; i++)
+                {
+                    await publisher.PublishAsync(Insert(i, schema: i == 1), default);
+                }
+
+                Assert.AreEqual(20, await CountAsync());
+
+                await publisher.ConfirmAsync(default);
+
+                Assert.AreEqual(25, await CountAsync());
+            }
+
+            // the size in bytes is a limit too
+            var maxBytes = OutputBuffer.MaxBytes;
+
+            try
+            {
+                OutputBuffer.MaxBytes = 1;
+
+                await using var publisher = factory.CreateMessagePublisher(new ReplicationListenerOptions(), $"{name}_slot", null);
+
+                await publisher.PublishAsync(Insert(26, schema: true), default);
+
+                Assert.AreEqual(26, await CountAsync());
+            }
+            finally
+            {
+                OutputBuffer.MaxBytes = maxBytes;
+            }
+        }
+
+        /// <summary>
         /// After a failover the new primary writes from the switch point of its timeline again, at LSNs the old one had
         /// used for changes it lost; and a switch to another cluster starts a new epoch. The version is the whole key, so
         /// the later change wins although its LSN is lower, and a copied row stays below the changes of its epoch.

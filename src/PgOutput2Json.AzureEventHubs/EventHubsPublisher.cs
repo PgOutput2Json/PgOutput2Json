@@ -23,6 +23,14 @@ namespace PgOutput2Json.AzureEventHubs
 
         private readonly List<BufferEntry> _buffer = [];
 
+        // the bodies of the events in the buffer
+        private long _bufferBytes;
+
+        /// <summary>
+        /// The events collected before they are sent, besides the confirm: the batch size, set by the factory.
+        /// </summary>
+        internal int MaxBufferedEvents { get; init; } = int.MaxValue;
+
         private string? _tableName;
 
         public EventHubsPublisher(EventHubsPublisherOptions options, ILogger<EventHubsPublisher>? logger)
@@ -59,9 +67,19 @@ namespace PgOutput2Json.AzureEventHubs
             var partitionId = await ResolvePartitionIdAsync(routingKey, token).ConfigureAwait(false);
 
             _buffer.Add(new BufferEntry(eventData, partitionId));
+            _bufferBytes += eventData.EventBody.ToMemory().Length;
+
+            // a batch larger than the batch size (a large transaction with ConfirmOnTransactionBoundary) or than
+            // OutputBuffer.MaxBytes is not held whole: what is collected is sent, and the rest at the confirm
+            if (_buffer.Count >= MaxBufferedEvents || _bufferBytes >= OutputBuffer.MaxBytes)
+            {
+                await SendAsync(token).ConfigureAwait(false);
+            }
         }
 
-        public async Task ConfirmAsync(CancellationToken token)
+        public Task ConfirmAsync(CancellationToken token) => SendAsync(token);
+
+        private async Task SendAsync(CancellationToken token)
         {
             if (_buffer.Count == 0)
                 return;
@@ -78,6 +96,7 @@ namespace PgOutput2Json.AzureEventHubs
                     token))).ConfigureAwait(false);
 
                 _buffer.Clear();
+                _bufferBytes = 0;
             }
             catch (Exception ex)
             {

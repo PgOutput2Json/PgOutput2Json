@@ -270,7 +270,7 @@ The key `(e, tl, w, n)` uniquely identifies a change event. A consumer that reme
 
 #### Records out of order after a rejected record
 
-A batch of changes is sent in `PutRecords` requests of up to 500 records and 5 MB, one after the other.
+A batch of changes is sent in `PutRecords` requests of up to 500 records and 5 MB, one after the other. A full request is sent at once, without waiting for the end of the batch, so a large transaction with `WithConfirmOnTransactionBoundary` is not held in memory whole.
 
 Kinesis can accept the records of a request that follow a record it rejected (for example one throttled with `ProvisionedThroughputExceededException`). The batch is not confirmed and is replayed, so the rejected record reaches the stream once the problem is gone, but **after** records that follow it in the WAL. For example, if record 2 of 1, 2, 3 is rejected, the shard ends up with 1, 3, 1, 2, 3.
 

@@ -124,6 +124,9 @@ namespace PgOutput2Json.ClickHouse
         public int UpsertCount { get; set; }
         public int DeleteCount { get; set; }
 
+        /// <summary>What the rows waiting to be inserted take, about: characters of the JSON, bytes of RowBinary.</summary>
+        public long BufferedBytes => Upserts.Length + Deletes.Length + (BinaryUpserts?.Length ?? 0) + (BinaryDeletes?.Length ?? 0);
+
         /// <summary>
         /// The RowBinary of each column, by the type the column has in ClickHouse, or null if the rows are sent as JSON:
         /// ClickHouse does not convert the values of RowBinary, and a type the output does not create could be any.

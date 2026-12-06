@@ -100,6 +100,28 @@ namespace PgOutput2Json.ClickHouse
             JsonElement? keyElement = root.TryGetProperty("k", out var k) ? k : null;
 
             await PublishAsync(table, changeType == "D", rowElement, keyElement, ClickHouseVersion.Of(msg), token).ConfigureAwait(false);
+
+            await FlushIfFullAsync(table, token).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// The rows a table collects before they are inserted, besides the confirm: the batch size, set by the factory.
+        /// </summary>
+        internal int MaxBufferedRows { get; init; } = int.MaxValue;
+
+        /// <summary>
+        /// Inserts the rows of a table once it holds the batch size in rows, or <see cref="OutputBuffer.MaxBytes"/>: a
+        /// batch larger than that (a large transaction with ConfirmOnTransactionBoundary, or large values) is not held
+        /// whole. Called after a whole row, so an insert never has a part of one.
+        /// </summary>
+        private Task FlushIfFullAsync(ClickHouseTable table, CancellationToken token)
+        {
+            if (table.UpsertCount + table.DeleteCount < MaxBufferedRows && table.BufferedBytes < OutputBuffer.MaxBytes)
+            {
+                return Task.CompletedTask;
+            }
+
+            return FlushAsync(table, token);
         }
 
         private async Task PublishAsync(ClickHouseTable table, bool isDelete, JsonElement? rowElement, JsonElement? keyElement, UInt128 version, CancellationToken token)
@@ -186,6 +208,13 @@ namespace PgOutput2Json.ClickHouse
         {
             var table = await EnsureTableAsync(row.Table, token).ConfigureAwait(false);
 
+            await PublishRowAsync(table, row, token).ConfigureAwait(false);
+
+            await FlushIfFullAsync(table, token).ConfigureAwait(false);
+        }
+
+        private async Task PublishRowAsync(ClickHouseTable table, ChangeRow row, CancellationToken token)
+        {
             var isDelete = row.ChangeType == RowChangeType.Delete;
 
             var values = isDelete ? null : row.NewValues!;

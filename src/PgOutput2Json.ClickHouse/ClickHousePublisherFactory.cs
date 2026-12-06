@@ -31,7 +31,11 @@ namespace PgOutput2Json.ClickHouse
 
         public IMessagePublisher CreateMessagePublisher(ReplicationListenerOptions listenerOptions, string slotName, ILoggerFactory? loggerFactory)
         {
-            return new ClickHousePublisher(_options, _client.Value, loggerFactory?.CreateLogger<ClickHousePublisher>()) { Names = _names };
+            return new ClickHousePublisher(_options, _client.Value, loggerFactory?.CreateLogger<ClickHousePublisher>())
+            {
+                Names = _names,
+                MaxBufferedRows = listenerOptions.BatchSize,
+            };
         }
     }
 }

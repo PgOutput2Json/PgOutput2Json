@@ -132,6 +132,42 @@ namespace PgOutput2Json.IntegrationTests.Outputs
         }
 
         /// <summary>
+        /// A batch larger than the batch size (a large transaction with ConfirmOnTransactionBoundary) is sent in parts,
+        /// so it is not held whole.
+        /// </summary>
+        [TestMethod]
+        public async Task Batch_larger_than_the_batch_size_should_be_sent_in_parts()
+        {
+            var connectionString = await Containers.GetEventHubsConnectionStringAsync();
+
+            var factory = PgOutput2JsonBuilder.Create()
+                .UseEventHubs(options =>
+                {
+                    options.ConnectionString = connectionString;
+                    options.EventHubName = "eh_cap";
+                })
+                .MessagePublisherFactory!;
+
+            async Task<List<ulong>> ReadMessageNumbersAsync() => (await ReadAsync(connectionString, "eh_cap"))
+                .Select(e => Convert.ToUInt64(e.Event.Properties["messageNo"]))
+                .ToList();
+
+            await using (var publisher = factory.CreateMessagePublisher(new ReplicationListenerOptions { BatchSize = 10 }, "eh_cap_slot", null))
+            {
+                for (var i = 1; i <= 25; i++)
+                {
+                    await publisher.PublishAsync(StoreMessage.Create(100, (ulong)i, id: i), default);
+                }
+
+                CollectionAssert.AreEqual(Enumerable.Range(1, 20).Select(i => (ulong)i).ToList(), await ReadMessageNumbersAsync());
+
+                await publisher.ConfirmAsync(default);
+            }
+
+            CollectionAssert.AreEqual(Enumerable.Range(1, 25).Select(i => (ulong)i).ToList(), await ReadMessageNumbersAsync());
+        }
+
+        /// <summary>
         /// All the events of the event hub, partition by partition, in the order of each partition.
         /// </summary>
         public static async Task<List<(string Partition, EventData Event)>> ReadAsync(string connectionString, string eventHubName, EventHubConsumerClientOptions? clientOptions = null)

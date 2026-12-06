@@ -406,6 +406,63 @@ namespace PgOutput2Json.IntegrationTests.Outputs
             }
         }
 
+        /// <summary>
+        /// A batch larger than the batch size (a large transaction with ConfirmOnTransactionBoundary) is written in parts,
+        /// so it is not held whole; the position is saved only with the last part, at the confirm.
+        /// </summary>
+        [TestMethod]
+        public async Task Batch_larger_than_the_batch_size_should_be_written_in_parts_and_the_position_at_the_confirm()
+        {
+            var settings = MongoClientSettings.FromConnectionString(await Containers.GetMongoConnectionStringAsync());
+
+            using var client = new MongoClient(settings);
+
+            var collection = client.GetDatabase("os_mongo_cap_db").GetCollection<BsonDocument>("os_position");
+
+            var factory = PgOutput2JsonBuilder.Create()
+                .UseMongoDb(options =>
+                {
+                    options.ClientSettings = settings;
+                    options.DatabaseName = "os_mongo_cap_db";
+                    options.SubscriptionName = "orders";
+                })
+                .MessagePublisherFactory!;
+
+            await using (var publisher = factory.CreateMessagePublisher(new ReplicationListenerOptions { BatchSize = 10 }, "os_mongo_cap_slot", null))
+            {
+                for (var i = 1; i <= 25; i++)
+                {
+                    await publisher.PublishAsync(StoreMessage.Create(300, (ulong)i, id: i), default);
+                }
+
+                Assert.AreEqual(20, await collection.CountDocumentsAsync(FilterDefinition<BsonDocument>.Empty));
+                Assert.AreEqual((0U, 0U, 0UL, 0UL), await publisher.GetLastPublishedPositionAsync(default), "the position is saved before the confirm");
+
+                await publisher.ConfirmAsync(default);
+
+                Assert.AreEqual(25, await collection.CountDocumentsAsync(FilterDefinition<BsonDocument>.Empty));
+                Assert.AreEqual((0U, 0U, 300UL, 25UL), await publisher.GetLastPublishedPositionAsync(default));
+            }
+
+            // the size in bytes is a limit too
+            var maxBytes = OutputBuffer.MaxBytes;
+
+            try
+            {
+                OutputBuffer.MaxBytes = 1;
+
+                await using var publisher = factory.CreateMessagePublisher(new ReplicationListenerOptions(), "os_mongo_cap_slot", null);
+
+                await publisher.PublishAsync(StoreMessage.Create(400, 1, id: 26), default);
+
+                Assert.AreEqual(26, await collection.CountDocumentsAsync(FilterDefinition<BsonDocument>.Empty));
+            }
+            finally
+            {
+                OutputBuffer.MaxBytes = maxBytes;
+            }
+        }
+
         [TestMethod]
         public async Task Position_of_an_earlier_version_should_become_the_position_of_the_subscription()
         {

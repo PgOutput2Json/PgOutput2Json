@@ -23,6 +23,14 @@ namespace PgOutput2Json.MongoDb
 
         private readonly List<BulkWriteModel> _batch = new(1000);
 
+        // the JSON of the messages in the batch, about what it takes
+        private long _batchBytes;
+
+        /// <summary>
+        /// The writes collected before they are sent, besides the confirm: the batch size, set by the factory.
+        /// </summary>
+        internal int MaxBufferedRows { get; init; } = int.MaxValue;
+
         private readonly Utf8Buffer _utf8 = new();
 
         private string _tableName = "";
@@ -92,6 +100,17 @@ namespace PgOutput2Json.MongoDb
             {
                 _lastPosition = StorePosition.Of(msg);
             }
+
+            _batchBytes += msg.Json.Length;
+
+            // a batch larger than the batch size (a large transaction with ConfirmOnTransactionBoundary) or than
+            // OutputBuffer.MaxBytes is written in parts; the position only with the last one, in ConfirmAsync
+            if (_batch.Count >= MaxBufferedRows || _batchBytes >= OutputBuffer.MaxBytes)
+            {
+                await client.ConfirmBatchAsync(_options.SubscriptionName, null, _batch, token).ConfigureAwait(false);
+                _batch.Clear();
+                _batchBytes = 0;
+            }
         }
 
         public override async Task ConfirmAsync(CancellationToken token)
@@ -102,6 +121,7 @@ namespace PgOutput2Json.MongoDb
             await db.ConfirmBatchAsync(_options.SubscriptionName, _lastPosition.IsEmpty ? null : _lastPosition, _batch, token).ConfigureAwait(false);
 
             _batch.Clear();
+            _batchBytes = 0;
         }
 
         public override async Task<(ulong, ulong)> GetLastPublishedWalSeqAsync(CancellationToken token)
@@ -206,6 +226,7 @@ namespace PgOutput2Json.MongoDb
             // document under the new key keeps its own. Which one it is, is read after writing the rows before it.
             await db.ConfirmBatchAsync(_options.SubscriptionName, null, _batch, token).ConfigureAwait(false);
             _batch.Clear();
+            _batchBytes = 0;
 
             var oldExists = await db.GetCollection<BsonDocument>(CollectionName())
                 .CountDocumentsAsync(oldFilter, new CountOptions { Limit = 1 }, token)
