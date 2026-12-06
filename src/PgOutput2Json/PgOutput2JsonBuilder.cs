@@ -144,6 +144,18 @@ namespace PgOutput2Json
             return this;
         }
 
+        /// <summary>
+        /// Skips the changes that came to the source by replication (transactions with a replication origin, such as
+        /// those a subscription applies), like the origin = none option of PostgreSQL's own subscriptions. Off by default.
+        /// With it, the slot on the new cluster of a blue/green switch can be created before the switch: the changes that
+        /// come to it from the old cluster, which the listener publishes from there, are not published twice.
+        /// </summary>
+        public PgOutput2JsonBuilder WithSkipReplicatedChanges(bool skip = true)
+        {
+            _listenerOptions.SkipReplicatedChanges = skip;
+            return this;
+        }
+
         public IPgOutput2Json Build()
         {
             if (_listenerOptions.DataSourceBuilder.ConnectionString == string.Empty)

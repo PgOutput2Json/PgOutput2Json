@@ -420,6 +420,7 @@ namespace PgOutput2Json
                 var relations = new Relations();
                 var rowReaderOfPublisher = publisher is IRowPublisher ? rowReader : null;
                 var message = new ReplicationMessage { HasRelationChanged = true };
+                var isReplicated = false; // a transaction with a replication origin, skipped with SkipReplicatedChanges
 
                 var lastWalEnd = default(NpgsqlLogSequenceNumber);
                 var unconfirmed = 0;
@@ -522,6 +523,11 @@ namespace PgOutput2Json
                                 message.Epoch = Lineage.Epoch;
                                 message.Timeline = Lineage.GetTimeline(message.TransactionFinalLsn);
                                 message.MessageNo = 0;
+                                isReplicated = false;
+                                continue;
+
+                            case OriginMessage:
+                                isReplicated = _options.SkipReplicatedChanges;
                                 continue;
 
                             case CommitMessage commit:
@@ -541,7 +547,7 @@ namespace PgOutput2Json
                             case InsertMessage or UpdateMessage or DeleteMessage:
                                 message.MessageNo++;
 
-                                if (GetRelation(msg) is { } rowRelation && rowRelation.RelationId == oid)
+                                if (!isReplicated && GetRelation(msg) is { } rowRelation && rowRelation.RelationId == oid)
                                 {
                                     message.Message = msg;
                                     var relationEntry = relations.Get(rowRelation, rowReaderOfPublisher);

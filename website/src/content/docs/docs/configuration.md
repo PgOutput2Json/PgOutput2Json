@@ -44,6 +44,7 @@ Table names are schema-qualified, for example `public.my_table`.
 | `WithBatchSize(batchSize)` | `100` | The number of messages published before they are confirmed to the output and to PostgreSQL. A smaller batch is confirmed after 100 ms without new messages. |
 | `WithIdleWalMessageInterval(interval)` | 10 seconds | How often a small message is written to the WAL while the published tables are idle, so the slot keeps moving when only other tables change. `TimeSpan.Zero` disables it. |
 | `WithReconnectDelay(delay)` | 10 seconds | How long the listener waits after an error (the output is down, the slot is in use, PostgreSQL is not reachable) before it connects again and publishes the unconfirmed changes again. A failed initial sync of a table waits the same time. |
+| `WithSkipReplicatedChanges(skip)` | off | Skips the changes that came to the source by replication (transactions with a replication origin, such as those a subscription applies), like `origin = none` in PostgreSQL's own subscriptions. PostgreSQL still sends them; the listener drops them. See [failover and switching to another cluster](../deduplication/#failover-and-switching-to-another-cluster). |
 
 ## Initial data copy
 

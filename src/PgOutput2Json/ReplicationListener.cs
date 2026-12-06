@@ -188,6 +188,9 @@ namespace PgOutput2Json
                     long skippedCount = 0;
                     bool startingUp = true; // skip messages only during startup
 
+                    // a transaction with a replication origin, skipped with SkipReplicatedChanges
+                    var isReplicated = false;
+
                     // linkedCts.Token is used only in this foreach loop,
                     // since lock ensures idle confirm cannot happen at the same time
                     await foreach (var message in state.Connection.StartReplication(slot, replicationOptions, state.LinkedCts.Token)
@@ -226,11 +229,20 @@ namespace PgOutput2Json
                                 replicationMessage.Epoch = lineage.Epoch;
                                 replicationMessage.Timeline = lineage.GetTimeline(replicationMessage.TransactionFinalLsn);
                                 replicationMessage.MessageNo = 0UL;
+                                isReplicated = false;
                                 continue;
+                            }
+
+                            // sent after the Begin of a transaction that came by replication
+                            if (message is OriginMessage)
+                            {
+                                isReplicated = _options.SkipReplicatedChanges;
                             }
 
                             if (message is CommitMessage commitMsg)
                             {
+                                isReplicated = false;
+
                                 // DO NOT REMOVE THIS
                                 // This is checked multiple times, we must confirm this WalEnd too,
                                 // since the whole transaction will repeat otherwise.
@@ -262,13 +274,15 @@ namespace PgOutput2Json
                                 replicationMessage.MessageNo = 0UL;
                             }
 
-                            if (message is InsertMessage ||
-                                message is DefaultUpdateMessage ||
-                                message is FullUpdateMessage ||
-                                message is IndexUpdateMessage ||
-                                message is KeyDeleteMessage ||
-                                message is FullDeleteMessage ||
-                                message is LogicalDecodingMessage)
+                            // a non-transactional message comes between transactions, so it is never skipped as replicated
+                            if (!isReplicated
+                                && (message is InsertMessage ||
+                                    message is DefaultUpdateMessage ||
+                                    message is FullUpdateMessage ||
+                                    message is IndexUpdateMessage ||
+                                    message is KeyDeleteMessage ||
+                                    message is FullDeleteMessage ||
+                                    message is LogicalDecodingMessage))
                             {
                                 replicationMessage.Message = message;
                                 replicationMessage.MessageNo++;
