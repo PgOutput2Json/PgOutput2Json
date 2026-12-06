@@ -146,14 +146,22 @@ namespace PgOutput2Json.IntegrationTests
         /// <summary>
         /// The number of messages in each confirmed batch.
         /// </summary>
-        public List<int> ConfirmedBatches { get { lock (_messages) return _confirmedBatches.ToList(); } }
+        public List<int> ConfirmedBatches { get { lock (_messages) return _confirmedBatches.Select(x => x.Count).ToList(); } }
+
+        /// <summary>
+        /// The number of messages in each confirmed batch of one publisher (<see cref="PublishedMessage.Publisher"/>).
+        /// </summary>
+        public List<int> ConfirmedBatchesOf(int publisher)
+        {
+            lock (_messages) return _confirmedBatches.Where(x => x.Publisher == publisher).Select(x => x.Count).ToList();
+        }
 
         /// <summary>
         /// The number of publishers created: one per connection of the listener, and one per table sync.
         /// </summary>
         public int PublisherCount => _publisherCount;
 
-        private readonly List<int> _confirmedBatches = [];
+        private readonly List<(int Publisher, int Count)> _confirmedBatches = [];
         private int _publisherCount;
 
         public (ulong TxFinalLsn, ulong MessageNo) LastConfirmed
@@ -209,7 +217,7 @@ namespace PgOutput2Json.IntegrationTests
 
                 if (_unconfirmed > 0)
                 {
-                    lock (owner._messages) owner._confirmedBatches.Add(_unconfirmed);
+                    lock (owner._messages) owner._confirmedBatches.Add((number, _unconfirmed));
 
                     _unconfirmed = 0;
                 }

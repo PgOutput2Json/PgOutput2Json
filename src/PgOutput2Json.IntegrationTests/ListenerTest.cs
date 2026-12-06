@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -63,6 +64,100 @@ namespace PgOutput2Json.IntegrationTests
 
                 // confirmed to PostgreSQL too: the slot has moved past the transaction
                 await Wait.UntilAsync(async () => await ConfirmedLsnAsync("ls_batch") >= afterInsert, "the slot to move");
+            }
+        }
+
+        /// <summary>
+        /// Every batch of the publisher ends where a transaction ends: the message after it has another "w".
+        /// </summary>
+        private static void AssertWholeTransactions(List<PublishedMessage> messages, List<int> batches)
+        {
+            Assert.AreEqual(messages.Count, batches.Sum(), "every message confirmed");
+
+            var end = 0;
+
+            foreach (var batch in batches.SkipLast(1))
+            {
+                end += batch;
+
+                Assert.AreNotEqual(messages[end - 1].TxFinalLsn, messages[end].TxFinalLsn,
+                    $"a batch ends in a transaction, after message {end}: {string.Join(" ", batches)}");
+            }
+        }
+
+        /// <summary>
+        /// With ConfirmOnTransactionBoundary a full batch waits for the commit of its transaction: the batch size is a
+        /// minimum, and every batch has whole transactions.
+        /// </summary>
+        [TestMethod]
+        [DataRow(true)]
+        [DataRow(false)]
+        public async Task Batches_should_end_at_transaction_boundaries_only_with_the_option(bool onBoundary)
+        {
+            var name = onBoundary ? "ls_tx_on" : "ls_tx_off";
+
+            await CreateAsync(name);
+
+            // made while no listener runs, so that they arrive at once: 25 rows, 15 transactions of one row, 12 rows
+            await Db.ExecuteAsync($"INSERT INTO {name} SELECT i, 'a' FROM generate_series(1, 25) i");
+
+            for (var i = 26; i <= 40; i++) await Db.ExecuteAsync($"INSERT INTO {name} VALUES ({i}, 'b')");
+
+            await Db.ExecuteAsync($"INSERT INTO {name} SELECT i, 'c' FROM generate_series(41, 52) i");
+
+            var publisher = new CollectingPublisherFactory();
+
+            await using (new RunningListener(CreateBuilder(name, publisher).WithBatchSize(10).WithConfirmOnTransactionBoundary(onBoundary)))
+            {
+                await Wait.UntilAsync(() => publisher.ConfirmedBatches.Sum() == 52, "52 confirmed messages");
+            }
+
+            var batches = publisher.ConfirmedBatches;
+
+            // the batch is full at the 10th row of the first transaction; the batch wait time can end a batch between the
+            // transactions of one row, also with the option
+            if (onBoundary)
+            {
+                Assert.AreEqual(25, batches[0], string.Join(" ", batches));
+                AssertWholeTransactions(publisher.Messages, batches);
+            }
+            else
+            {
+                Assert.AreEqual(10, batches[0], string.Join(" ", batches));
+            }
+        }
+
+        /// <summary>
+        /// The confirm after the batch wait time does not split a transaction either: here the messages of one transaction
+        /// are published slower than the wait time, which splits it without the option.
+        /// </summary>
+        [TestMethod]
+        [DataRow(true)]
+        [DataRow(false)]
+        public async Task Idle_confirm_should_wait_for_the_end_of_the_transaction_only_with_the_option(bool onBoundary)
+        {
+            var name = onBoundary ? "ls_tx_idle_on" : "ls_tx_idle_off";
+
+            await CreateAsync(name);
+
+            var publisher = new CollectingPublisherFactory { OnPublish = _ => Thread.Sleep(250) };
+
+            await using (new RunningListener(CreateBuilder(name, publisher).WithConfirmOnTransactionBoundary(onBoundary)))
+            {
+                await Db.ExecuteAsync($"INSERT INTO {name} SELECT i, 'v' FROM generate_series(1, 4) i");
+
+                await Wait.UntilAsync(() => publisher.ConfirmedBatches.Sum() == 4, "4 confirmed messages");
+            }
+
+            var batches = string.Join(" ", publisher.ConfirmedBatches);
+
+            if (onBoundary)
+            {
+                CollectionAssert.AreEqual(new[] { 4 }, publisher.ConfirmedBatches, batches);
+            }
+            else
+            {
+                Assert.IsTrue(publisher.ConfirmedBatches.Count > 1, batches);
             }
         }
 

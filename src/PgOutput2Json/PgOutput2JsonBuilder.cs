@@ -156,6 +156,19 @@ namespace PgOutput2Json
             return this;
         }
 
+        /// <summary>
+        /// Confirms the batches to the output only between transactions, so that the output has every change of a
+        /// transaction when it confirms (flushes) a batch, and the messages of a transaction share their "w". Off by
+        /// default: a batch is confirmed when it is full, also in the middle of a transaction. With it, a batch is as large
+        /// as its largest transaction needs, and the batch size is a minimum. A transaction that touches a table that is
+        /// still being synced is published in two parts, by the main stream and by the table's sync worker.
+        /// </summary>
+        public PgOutput2JsonBuilder WithConfirmOnTransactionBoundary(bool confirm = true)
+        {
+            _listenerOptions.ConfirmOnTransactionBoundary = confirm;
+            return this;
+        }
+
         public IPgOutput2Json Build()
         {
             if (_listenerOptions.DataSourceBuilder.ConnectionString == string.Empty)

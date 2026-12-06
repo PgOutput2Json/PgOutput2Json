@@ -543,6 +543,65 @@ namespace PgOutput2Json.IntegrationTests
             Assert.IsFalse(publisher.Messages[1].IsTableSync);
         }
 
+        /// <summary>
+        /// The sync worker streams the table's transactions from its slot with the same rule: with
+        /// ConfirmOnTransactionBoundary its batches end at commits.
+        /// </summary>
+        [TestMethod]
+        public async Task Sync_worker_should_confirm_on_transaction_boundaries_with_the_option()
+        {
+            // stopped during the copy: the table is copied again, then the slot sends its transactions since the first
+            // copy: row 3 on its own, then 5 rows in one, then 3 of one row each
+            var publisher = await PrepareStoppedSyncAsync("ts_txb", "copying");
+
+            await Db.ExecuteAsync("INSERT INTO ts_txb SELECT i, 'tx' FROM generate_series(4, 8) i");
+
+            for (var i = 9; i <= 11; i++) await Db.ExecuteAsync($"INSERT INTO ts_txb VALUES ({i}, 'single')");
+
+            var before = publisher.PublisherCount;
+
+            // the copy waits until the main stream is past the inserts: the handover, asked for after the copy, is then
+            // after them, and the worker streams all of them
+            var afterInserts = await Db.ScalarAsync<NpgsqlTypes.NpgsqlLogSequenceNumber>("SELECT pg_current_wal_insert_lsn()");
+            var held = false;
+
+            publisher.OnPublish = message =>
+            {
+                if (!message.IsTableSync || held) return;
+
+                held = true;
+
+                var waited = System.Diagnostics.Stopwatch.StartNew();
+
+                while (Db.ScalarAsync<NpgsqlTypes.NpgsqlLogSequenceNumber>("SELECT confirmed_flush_lsn FROM pg_replication_slots WHERE slot_name = 'ts_txb_slot'").GetAwaiter().GetResult() < afterInserts
+                       && waited.Elapsed < TimeSpan.FromSeconds(30))
+                {
+                    Thread.Sleep(50);
+                }
+            };
+
+            await using (new RunningListener(CreateBuilder("ts_txb", publisher).WithBatchSize(2).WithConfirmOnTransactionBoundary()))
+            {
+                await Wait.UntilAsync(async () => await Db.TableStatesAsync("ts_txb_slot") == "public.ts_txb:ready", "the table ready");
+            }
+
+            var worker = publisher.Messages.Where(m => m.IsTableSync).ToList();
+            var copied = worker.TakeWhile(m => m.Json.StartsWith("{\"c\":\"C\"")).Count();
+
+            Assert.AreEqual(11, copied);
+            Assert.AreEqual("I[3] I[4] I[5] I[6] I[7] I[8] I[9] I[10] I[11]", Describe(worker.Skip(copied)));
+            Assert.IsTrue(worker[0].Publisher > before);
+
+            // the copy is confirmed in batches of 2 (a copy is not a transaction); then row 3 and the 5 rows, whose batch
+            // was full at their second row, two transactions of one row, and the last one at the handover
+            var batches = publisher.ConfirmedBatchesOf(worker[0].Publisher);
+            var copyBatches = 0;
+
+            for (var sum = 0; sum < copied; copyBatches++) sum += batches[copyBatches];
+
+            CollectionAssert.AreEqual(new[] { 6, 2, 1 }, batches.Skip(copyBatches).ToList(), string.Join(" ", batches));
+        }
+
         private const string ChunkTable = @"
             CREATE TABLE NAME (id int PRIMARY KEY, v text) WITH (fillfactor = 10);
             CREATE PUBLICATION NAME_pub FOR TABLE NAME;";

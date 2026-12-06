@@ -98,7 +98,7 @@ ClickHouse is a store that saves no position. It only inserts: every change is a
 
 ### Batching
 
-Messages are not confirmed to PostgreSQL individually. Instead, `ReplicationListener` collects up to `BatchSize` messages and calls `ConfirmAsync` (which also calls `Connection.SendStatusUpdate`). If fewer than `BatchSize` messages arrive, the idle confirmation timer fires after `BatchWaitTime` (minimum 10ms, default 100ms).
+Messages are not confirmed to PostgreSQL individually. Instead, `ReplicationListener` collects up to `BatchSize` messages and calls `ConfirmAsync` (which also calls `Connection.SendStatusUpdate`). If fewer than `BatchSize` messages arrive, the idle confirmation timer fires after `BatchWaitTime` (minimum 10ms, default 100ms). With `ConfirmOnTransactionBoundary` (`WithConfirmOnTransactionBoundary`, off by default) neither confirms between a Begin and its Commit (`ConnectionState.InTransaction`): a full batch is confirmed at the Commit, and the idle timer does nothing in a transaction (every message, the Commit too, sets it again). The sync worker's stream does the same; `TableCopy` still confirms every `BatchSize` rows. `WarnOfLargeBatch` logs once at ten times the batch size.
 
 ### `JsonOptions` vs `ReplicationListenerOptions`
 
