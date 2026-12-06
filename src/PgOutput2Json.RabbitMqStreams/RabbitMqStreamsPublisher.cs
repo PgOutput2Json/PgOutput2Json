@@ -178,6 +178,14 @@ namespace PgOutput2Json.RabbitMqStreams
                 };
             }
 
+            // what the message takes in a publish frame: its publishing id and length besides its own size
+            var frameBytes = msg.Size + FrameBytesPerMessage;
+
+            if (frameBytes + FrameHeaderBytes > _options.MaxFrameSize)
+            {
+                throw new InvalidOperationException($"A message of {msg.Size} bytes of table {jsonMsg.TableName} does not fit in a frame of the stream (MaxFrameSize, {_options.MaxFrameSize}): raise stream.frame_max on the server, and MaxFrameSize with it");
+            }
+
             var producer = await EnsureProducerAsync().ConfigureAwait(false);
 
             lock (_confirmationLock)
@@ -205,10 +213,19 @@ namespace PgOutput2Json.RabbitMqStreams
             else
             {
                 // sent in lists of MessageBufferSize: the client sends what it has as soon as it can, so messages that come
-                // a little slower than it sends would go a few in a frame, with a write and a wake-up of a thread for each
-                _pending.Add(msg);
+                // a little slower than it sends would go a few in a frame, with a write and a wake-up of a thread for each.
+                // The client takes a list only if it fits in one frame and has at most MaxInFlight (the batch size)
+                // messages; it logs a list it refuses and never sends it, so the batch would fail on the confirm
+                // timeout, and again on every replay
+                if (_pending.Count > 0 && _pendingFrameBytes + frameBytes + FrameHeaderBytes > _options.MaxFrameSize)
+                {
+                    await SendPendingAsync(producer).ConfigureAwait(false);
+                }
 
-                if (_pending.Count >= _options.MessageBufferSize) await SendPendingAsync(producer).ConfigureAwait(false);
+                _pending.Add(msg);
+                _pendingFrameBytes += frameBytes;
+
+                if (_pending.Count >= Math.Min(_options.MessageBufferSize, _batchSize)) await SendPendingAsync(producer).ConfigureAwait(false);
             }
 
             if (_logger != null && _logger.IsEnabled(LogLevel.Debug))
@@ -223,6 +240,7 @@ namespace PgOutput2Json.RabbitMqStreams
             var messages = _pending;
 
             _pending = new List<Message>(_options.MessageBufferSize);
+            _pendingFrameBytes = 0;
 
             await producer.Send(messages).ConfigureAwait(false);
         }
@@ -367,6 +385,14 @@ namespace PgOutput2Json.RabbitMqStreams
         private bool _checkProducer = true;
 
         private List<Message> _pending = [];
+
+        // the bytes the pending messages take in a publish frame
+        private long _pendingFrameBytes;
+
+        // a publish frame: its length, key, version, publisher id and message count; and for each message, its
+        // publishing id and length
+        internal const int FrameHeaderBytes = 4 + 2 + 2 + 1 + 4;
+        internal const int FrameBytesPerMessage = 8 + 4;
 
         private int _unconfirmedCount = 0;
         private TaskCompletionSource? _confirmationTaskCompletionSource;

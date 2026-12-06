@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
@@ -5,6 +6,7 @@ using System.Net;
 using System.Text;
 using System.Threading.Tasks;
 
+using Microsoft.Extensions.Logging;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using RabbitMQ.Stream.Client;
 using RabbitMQ.Stream.Client.Reliable;
@@ -104,6 +106,113 @@ namespace PgOutput2Json.IntegrationTests.Outputs
             }
 
             return ids.ToList();
+        }
+
+        /// <summary>
+        /// The messages of a single stream go in lists, and the client takes a list only if it fits in a frame (1 MB by
+        /// default) and has at most MaxInFlight (the batch size) messages. It logs a list it refuses and never sends it,
+        /// so the batch failed on the confirm timeout, on every replay. Rows of 20 KB make lists of 100 too large; a
+        /// batch size of 10 with ConfirmOnTransactionBoundary makes them too many.
+        /// </summary>
+        [TestMethod]
+        [DataRow("om_wide", 20_000, 10_000, false)]
+        [DataRow("om_few", 10, 10, true)]
+        public async Task Lists_should_fit_in_a_frame_and_in_the_messages_in_flight(string name, int valueLength, int batchSize, bool confirmOnTransactionBoundary)
+        {
+            await Containers.GetRabbitMqAsync();
+
+            var system = await StreamSystem.Create(CreateConfig());
+
+            await system.CreateStream(new StreamSpec(name));
+
+            await Db.ExecuteAsync($@"
+                CREATE TABLE {name} (id int PRIMARY KEY, v text);
+                CREATE PUBLICATION {name}_pub FOR TABLE {name};");
+
+            await Db.CreateSlotAsync($"{name}_slot");
+
+            using var logs = new CollectingLoggerFactory();
+
+            var builder = PgOutput2JsonBuilder.Create()
+                .WithLoggerFactory(logs)
+                .WithPgConnectionString(Containers.PgConnectionString)
+                .WithPgPublications($"{name}_pub")
+                .WithPgReplicationSlot($"{name}_slot")
+                .UseRabbitMqStreams(options =>
+                {
+                    options.StreamName = name;
+                    options.StreamSystemConfig = CreateConfig();
+                })
+                .WithBatchSize(batchSize)
+                .WithConfirmOnTransactionBoundary(confirmOnTransactionBoundary);
+
+            try
+            {
+                await using (new RunningListener(builder))
+                {
+                    // one transaction
+                    await Db.ExecuteAsync($"INSERT INTO {name} SELECT i, repeat('x', {valueLength}) FROM generate_series(1, 300) i");
+
+                    CollectionAssert.AreEqual(Enumerable.Range(1, 300).ToList(), await ReadIdsAsync(system, name, 300));
+                }
+
+                Assert.IsFalse(logs.Contains(LogLevel.Error, ""), logs.ToString());
+            }
+            finally
+            {
+                await system.Close();
+            }
+        }
+
+        /// <summary>
+        /// A message that does not fit in a frame alone: the server would refuse it, the batch fails with an error that
+        /// says so.
+        /// </summary>
+        [TestMethod]
+        public async Task Message_larger_than_a_frame_should_fail_with_an_error_that_says_so()
+        {
+            const string name = "om_too_large";
+
+            await Containers.GetRabbitMqAsync();
+
+            var system = await StreamSystem.Create(CreateConfig());
+
+            await system.CreateStream(new StreamSpec(name));
+
+            await Db.ExecuteAsync($@"
+                CREATE TABLE {name} (id int PRIMARY KEY, v text);
+                CREATE PUBLICATION {name}_pub FOR TABLE {name};");
+
+            await Db.CreateSlotAsync($"{name}_slot");
+
+            using var logs = new CollectingLoggerFactory();
+
+            var builder = PgOutput2JsonBuilder.Create()
+                .WithLoggerFactory(logs)
+                .WithPgConnectionString(Containers.PgConnectionString)
+                .WithPgPublications($"{name}_pub")
+                .WithPgReplicationSlot($"{name}_slot")
+                .WithReconnectDelay(TimeSpan.FromMilliseconds(500))
+                .UseRabbitMqStreams(options =>
+                {
+                    options.StreamName = name;
+                    options.StreamSystemConfig = CreateConfig();
+                    options.MaxFrameSize = 10_000;
+                });
+
+            try
+            {
+                await using (new RunningListener(builder))
+                {
+                    await Db.ExecuteAsync($"INSERT INTO {name} VALUES (1, repeat('x', 20000))");
+
+                    await Wait.UntilAsync(() => logs.Contains(LogLevel.Error, "does not fit in a frame of the stream"), "the error", 30);
+                }
+            }
+            finally
+            {
+                await system.Close();
+            }
         }
 
         /// <summary>
