@@ -183,6 +183,50 @@ namespace PgOutput2Json.IntegrationTests.Outputs
             CollectionAssert.AreEqual(new[] { 1 }, ReadIds(bootstrapServers, "kafka_rejected"));
         }
 
+        /// <summary>
+        /// A batch larger than the producer's queue (here 10 messages; 100,000 by default), as a large transaction makes
+        /// with ConfirmOnTransactionBoundary: the publisher waits for room instead of failing the batch, which would
+        /// only come again.
+        /// </summary>
+        [TestMethod]
+        public async Task Batch_larger_than_the_producer_queue_should_wait_for_room()
+        {
+            var bootstrapServers = await Containers.GetKafkaBootstrapServersAsync();
+
+            await CreateTopicAsync(bootstrapServers, "kafka_queue", null);
+
+            await Db.ExecuteAsync(@"
+                CREATE TABLE kafka_queue (id int PRIMARY KEY, v text);
+                CREATE PUBLICATION kafka_queue_pub FOR TABLE kafka_queue;");
+
+            await Db.CreateSlotAsync("kafka_queue_slot");
+
+            using var logs = new CollectingLoggerFactory();
+
+            var builder = PgOutput2JsonBuilder.Create()
+                .WithLoggerFactory(logs)
+                .WithPgConnectionString(Containers.PgConnectionString)
+                .WithPgPublications("kafka_queue_pub")
+                .WithPgReplicationSlot("kafka_queue_slot")
+                .UseKafka(options =>
+                {
+                    options.Topic = "kafka_queue";
+                    options.ProducerConfig.BootstrapServers = bootstrapServers;
+                    options.ProducerConfig.QueueBufferingMaxMessages = 10;
+                })
+                .WithConfirmOnTransactionBoundary();
+
+            await using (new RunningListener(builder))
+            {
+                await Db.ExecuteAsync("INSERT INTO kafka_queue SELECT i, 'v' FROM generate_series(1, 200) i");
+
+                await Wait.UntilAsync(() => ReadIds(bootstrapServers, "kafka_queue").Count >= 200, "200 messages in the topic", 60);
+            }
+
+            CollectionAssert.AreEqual(Enumerable.Range(1, 200).ToList(), ReadIds(bootstrapServers, "kafka_queue"));
+            Assert.IsFalse(logs.Contains(LogLevel.Error, ""), logs.ToString());
+        }
+
         private static async Task CreateTopicAsync(string bootstrapServers, string topic, Dictionary<string, string>? configs, int partitions = 1)
         {
             using var admin = new AdminClientBuilder(new AdminClientConfig { BootstrapServers = bootstrapServers }).Build();

@@ -233,6 +233,10 @@ namespace PgOutput2Json.IntegrationTests
                     // on a slow machine the batch wait time can pass between two rows of the transaction, and confirm them
                     confirmedAtFailure = publisher.ConfirmedBatches.Sum();
 
+                    // longer than the batch wait time: the idle confirm waits for the lock, and gets it when the failure
+                    // releases it. It must not confirm the rows of the failed publisher then
+                    Thread.Sleep(300);
+
                     throw new InvalidOperationException("The output is down");
                 }
             };
