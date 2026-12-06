@@ -82,10 +82,10 @@ namespace PgOutput2Json.IntegrationTests
             // the schema goes with the first row; a null is left out; the old key only when it changed
             AssertLines(
             [
-                """{"c":"I","w":0,"n":1,"schema":{"tableName":"public.jo_basic","columns":[{"name":"id","isKey":true,"dataType":23},{"name":"v","isKey":false,"dataType":25},{"name":"n","isKey":false,"dataType":23}]},"r":{"id":1,"v":"a"}}""",
-                """{"c":"U","w":0,"n":2,"r":{"id":1,"v":"b"}}""",
-                """{"c":"U","w":0,"n":3,"k":{"id":1},"r":{"id":2,"v":"b"}}""",
-                """{"c":"D","w":0,"n":4,"k":{"id":2}}""",
+                """{"c":"I","w":0,"n":1,"e":0,"tl":1,"schema":{"tableName":"public.jo_basic","columns":[{"name":"id","isKey":true,"dataType":23},{"name":"v","isKey":false,"dataType":25},{"name":"n","isKey":false,"dataType":23}]},"r":{"id":1,"v":"a"}}""",
+                """{"c":"U","w":0,"n":2,"e":0,"tl":1,"r":{"id":1,"v":"b"}}""",
+                """{"c":"U","w":0,"n":3,"e":0,"tl":1,"k":{"id":1},"r":{"id":2,"v":"b"}}""",
+                """{"c":"D","w":0,"n":4,"e":0,"tl":1,"k":{"id":2}}""",
             ], Json(messages));
 
             CollectionAssert.AreEqual(new[] { "[1]", "[1]", "[2]", "[2]" }, messages.Select(m => m.Key).ToArray());
@@ -175,11 +175,11 @@ namespace PgOutput2Json.IntegrationTests
             // nulls are always written, to keep the positions
             AssertLines(
             [
-                """{"c":"I","w":0,"n":1,"s":["public.jo_compact",["id",1,23],["v",0,1043,14],["n",0,1700,655366]],"r":[1,"a",null]}""",
-                """{"c":"U","w":0,"n":2,"r":[1,"b",null]}""",
-                """{"c":"I","w":0,"n":3,"s":["public.jo_compact",["id",1,23],["v",0,1043,14],["n",0,1700,655366],["extra",0,16]],"r":[2,"c",1.50,true]}""",
-                """{"c":"U","w":0,"n":4,"k":[2],"r":[3,"c",1.50,true]}""",
-                """{"c":"D","w":0,"n":5,"k":[1]}""",
+                """{"c":"I","w":0,"n":1,"e":0,"tl":1,"s":["public.jo_compact",["id",1,23],["v",0,1043,14],["n",0,1700,655366]],"r":[1,"a",null]}""",
+                """{"c":"U","w":0,"n":2,"e":0,"tl":1,"r":[1,"b",null]}""",
+                """{"c":"I","w":0,"n":3,"e":0,"tl":1,"s":["public.jo_compact",["id",1,23],["v",0,1043,14],["n",0,1700,655366],["extra",0,16]],"r":[2,"c",1.50,true]}""",
+                """{"c":"U","w":0,"n":4,"e":0,"tl":1,"k":[2],"r":[3,"c",1.50,true]}""",
+                """{"c":"D","w":0,"n":5,"e":0,"tl":1,"k":[1]}""",
             ], Json(messages));
         }
 
@@ -315,9 +315,9 @@ namespace PgOutput2Json.IntegrationTests
 
             AssertLines(
             [
-                """{"c":"I","w":0,"n":1,"schema":{"tableName":"public.jo_full","columns":[{"name":"id","isKey":true,"dataType":23},{"name":"v","isKey":true,"dataType":25},{"name":"n","isKey":true,"dataType":23}]},"r":{"id":1,"v":"a"}}""",
-                """{"c":"U","w":0,"n":2,"k":{"id":1,"v":"a"},"r":{"id":1,"v":"b"}}""",
-                """{"c":"D","w":0,"n":3,"k":{"id":1,"v":"b"}}""",
+                """{"c":"I","w":0,"n":1,"e":0,"tl":1,"schema":{"tableName":"public.jo_full","columns":[{"name":"id","isKey":true,"dataType":23},{"name":"v","isKey":true,"dataType":25},{"name":"n","isKey":true,"dataType":23}]},"r":{"id":1,"v":"a"}}""",
+                """{"c":"U","w":0,"n":2,"e":0,"tl":1,"k":{"id":1,"v":"a"},"r":{"id":1,"v":"b"}}""",
+                """{"c":"D","w":0,"n":3,"e":0,"tl":1,"k":{"id":1,"v":"b"}}""",
             ], Json(messages));
 
             // the key changes with the row
@@ -338,10 +338,10 @@ namespace PgOutput2Json.IntegrationTests
 
             AssertLines(
             [
-                """{"c":"I","w":0,"n":1,"schema":{"tableName":"public.jo_index","columns":[{"name":"id","isKey":false,"dataType":23},{"name":"code","isKey":true,"dataType":25},{"name":"v","isKey":false,"dataType":25}]},"r":{"id":1,"code":"x","v":"a"}}""",
-                """{"c":"U","w":0,"n":2,"r":{"id":1,"code":"x","v":"b"}}""",
-                """{"c":"U","w":0,"n":3,"k":{"code":"x"},"r":{"id":1,"code":"y","v":"b"}}""",
-                """{"c":"D","w":0,"n":4,"k":{"code":"y"}}""",
+                """{"c":"I","w":0,"n":1,"e":0,"tl":1,"schema":{"tableName":"public.jo_index","columns":[{"name":"id","isKey":false,"dataType":23},{"name":"code","isKey":true,"dataType":25},{"name":"v","isKey":false,"dataType":25}]},"r":{"id":1,"code":"x","v":"a"}}""",
+                """{"c":"U","w":0,"n":2,"e":0,"tl":1,"r":{"id":1,"code":"x","v":"b"}}""",
+                """{"c":"U","w":0,"n":3,"e":0,"tl":1,"k":{"code":"x"},"r":{"id":1,"code":"y","v":"b"}}""",
+                """{"c":"D","w":0,"n":4,"e":0,"tl":1,"k":{"code":"y"}}""",
             ], Json(messages));
 
             CollectionAssert.AreEqual(new[] { "[\"x\"]", "[\"x\"]", "[\"y\"]", "[\"y\"]" }, messages.Select(m => m.Key).ToArray());
@@ -367,7 +367,7 @@ namespace PgOutput2Json.IntegrationTests
 
             CollectionAssert.AreEqual(Enumerable.Repeat("""[1,"x\"y",true]""", 3).ToArray(), messages.Select(m => m.Key).ToArray());
 
-            Assert.AreEqual("""{"c":"D","w":0,"n":3,"k":{"a":1,"b":"x\"y","c":true}}""", Json(messages)[2]);
+            Assert.AreEqual("""{"c":"D","w":0,"n":3,"e":0,"tl":1,"k":{"a":1,"b":"x\"y","c":true}}""", Json(messages)[2]);
         }
 
         [TestMethod]
@@ -408,9 +408,9 @@ namespace PgOutput2Json.IntegrationTests
 
             AssertLines(
             [
-                """{"c":"I","w":0,"n":1,"schema":{"tableName":"public.jo_cols","columns":[{"name":"id","isKey":true,"dataType":23},{"name":"v","isKey":false,"dataType":25}]},"r":{"id":1,"v":"a"}}""",
-                """{"c":"U","w":0,"n":2,"k":{"id":1},"r":{"id":2,"v":"a"}}""",
-                """{"c":"D","w":0,"n":3,"k":{"id":2}}""",
+                """{"c":"I","w":0,"n":1,"e":0,"tl":1,"schema":{"tableName":"public.jo_cols","columns":[{"name":"id","isKey":true,"dataType":23},{"name":"v","isKey":false,"dataType":25}]},"r":{"id":1,"v":"a"}}""",
+                """{"c":"U","w":0,"n":2,"e":0,"tl":1,"k":{"id":1},"r":{"id":2,"v":"a"}}""",
+                """{"c":"D","w":0,"n":3,"e":0,"tl":1,"k":{"id":2}}""",
             ], Json(messages));
 
             // a key column that is not included leaves the key empty
@@ -421,8 +421,8 @@ namespace PgOutput2Json.IntegrationTests
 
             AssertLines(
             [
-                """{"c":"I","w":0,"n":1,"s":["public.jo_cols_c",["v",0,25]],"r":["a"]}""",
-                """{"c":"D","w":0,"n":2,"k":[]}""",
+                """{"c":"I","w":0,"n":1,"e":0,"tl":1,"s":["public.jo_cols_c",["v",0,25]],"r":["a"]}""",
+                """{"c":"D","w":0,"n":2,"e":0,"tl":1,"k":[]}""",
             ], Json(withoutKey));
 
             CollectionAssert.AreEqual(new[] { "", "" }, withoutKey.Select(m => m.Key).ToArray());

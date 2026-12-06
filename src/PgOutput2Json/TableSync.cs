@@ -74,6 +74,9 @@ namespace PgOutput2Json
         private Task[] _workers = [];
         private long _mainPosition;
 
+        /// <summary>The epoch and timelines of the source, for the deduplication key of every message.</summary>
+        public SourceLineage Lineage { get; private set; } = null!;
+
         private TableSync(IMessagePublisherFactory publisherFactory,
                           ReplicationListenerOptions options,
                           NpgsqlDataSource dataSource,
@@ -93,13 +96,15 @@ namespace PgOutput2Json
         }
 
         /// <summary>
-        /// Registers the published tables and starts the sync workers for the tables that need a copy.
+        /// Registers the published tables, takes the epoch of the source for its system identifier,
+        /// and starts the sync workers for the tables that need a copy.
         /// </summary>
         public static async Task<TableSync> StartAsync(IMessagePublisherFactory publisherFactory,
                                                        ReplicationListenerOptions options,
                                                        NpgsqlDataSource dataSource,
                                                        JsonOptions jsonOptions,
                                                        string mainSlotName,
+                                                       (string SystemId, uint Timeline, List<SourceLineage.Ancestor> Ancestors) source,
                                                        ILoggerFactory? loggerFactory,
                                                        CancellationToken token)
         {
@@ -107,7 +112,9 @@ namespace PgOutput2Json
 
             try
             {
-                var states = await TableSyncState.RegisterTablesAsync(options, dataSource, sync._logger, token).ConfigureAwait(false);
+                var (states, epoch) = await TableSyncState.RegisterTablesAsync(options, dataSource, source.SystemId, sync._logger, token).ConfigureAwait(false);
+
+                sync.Lineage = new SourceLineage(epoch, source.Timeline, source.Ancestors);
 
                 foreach (var state in states)
                 {
@@ -332,6 +339,7 @@ namespace PgOutput2Json
                                                              _options,
                                                              _dataSource,
                                                              _jsonOptions,
+                                                             Lineage.Epoch,
                                                              table,
                                                              snapshotName,
                                                              progress,
@@ -511,6 +519,8 @@ namespace PgOutput2Json
                             case BeginMessage begin:
                                 message.CommitTimeStamp = begin.TransactionCommitTimestamp;
                                 message.TransactionFinalLsn = (ulong)begin.TransactionFinalLsn;
+                                message.Epoch = Lineage.Epoch;
+                                message.Timeline = Lineage.GetTimeline(message.TransactionFinalLsn);
                                 message.MessageNo = 0;
                                 continue;
 

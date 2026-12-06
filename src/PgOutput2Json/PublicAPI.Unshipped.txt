@@ -1,1 +1,11 @@
 #nullable enable
+PgOutput2Json.ChangeRow.Epoch.get -> uint
+PgOutput2Json.ChangeRow.Timeline.get -> uint
+PgOutput2Json.IMessagePublisher.GetLastPublishedPositionAsync(System.Threading.CancellationToken token) -> System.Threading.Tasks.Task<(uint Epoch, uint Timeline, ulong TxFinalLsn, ulong MessageNo)>!
+PgOutput2Json.JsonMessage.Epoch.get -> uint
+PgOutput2Json.JsonMessage.Timeline.get -> uint
+PgOutput2Json.ReplicationMessage.Epoch.get -> uint
+PgOutput2Json.ReplicationMessage.Epoch.set -> void
+PgOutput2Json.ReplicationMessage.Timeline.get -> uint
+PgOutput2Json.ReplicationMessage.Timeline.set -> void
+virtual PgOutput2Json.MessagePublisher.GetLastPublishedPositionAsync(System.Threading.CancellationToken token) -> System.Threading.Tasks.Task<(uint Epoch, uint Timeline, ulong TxFinalLsn, ulong MessageNo)>!
