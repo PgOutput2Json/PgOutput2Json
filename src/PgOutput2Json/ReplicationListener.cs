@@ -32,6 +32,9 @@ namespace PgOutput2Json
             // between a Begin and its Commit: with ConfirmOnTransactionBoundary nothing is confirmed then
             public bool InTransaction { get; set; }
 
+            // a message failed: nothing is confirmed any more on this connection
+            public bool IsFailed { get; set; }
+
             public Timer? IdleConfirmTimer { get; set; }
             public Timer? IdleWalMessageTimer { get; set; }
 
@@ -201,188 +204,198 @@ namespace PgOutput2Json
                     {
                         using (await _lock.LockAsync(cancellationToken).ConfigureAwait(false))
                         {
-                            //_logger?.LogWarning("{Type} {WalStart}/{MesssageNo}", message.GetType().Name, message.WalStart, messageNo);
-
-                            state.IdleConfirmTimer?.Change(_options.BatchWaitTime, Timeout.InfiniteTimeSpan);
-                            state.IdleWalMessageTimer?.Change(_options.IdleWalMessageInterval, Timeout.InfiniteTimeSpan);
-
-                            if (message is RelationMessage rel)
+                            try
                             {
-                                changedRelations.Add(rel.RelationId);
+                                //_logger?.LogWarning("{Type} {WalStart}/{MesssageNo}", message.GetType().Name, message.WalStart, messageNo);
 
-                                var relationEntry = _relations.Set(rel, state.MessagePublisher is IRowPublisher ? _rowReader : null);
+                                state.IdleConfirmTimer?.Change(_options.BatchWaitTime, Timeout.InfiniteTimeSpan);
+                                state.IdleWalMessageTimer?.Change(_options.IdleWalMessageInterval, Timeout.InfiniteTimeSpan);
 
-                                ValidatePartitionKeyColumns(rel, relationEntry.Name);
-
-                                // Relation Message has WalEnd=0/0
-                                continue;
-                            }
-
-                            if (message is TypeMessage typeMsg)
-                            {
-                                _writer.AddType(typeMsg);
-                                _rowReader.AddType(typeMsg);
-                                continue;
-                            }
-
-                            if (message is BeginMessage beginMsg)
-                            {
-                                replicationMessage.CommitTimeStamp = beginMsg.TransactionCommitTimestamp;
-                                replicationMessage.TransactionFinalLsn = (ulong)beginMsg.TransactionFinalLsn;
-                                replicationMessage.Epoch = lineage.Epoch;
-                                replicationMessage.Timeline = lineage.GetTimeline(replicationMessage.TransactionFinalLsn);
-                                replicationMessage.MessageNo = 0UL;
-                                isReplicated = false;
-                                state.InTransaction = true;
-                                continue;
-                            }
-
-                            // sent after the Begin of a transaction that came by replication
-                            if (message is OriginMessage)
-                            {
-                                isReplicated = _options.SkipReplicatedChanges;
-                            }
-
-                            if (message is CommitMessage commitMsg)
-                            {
-                                isReplicated = false;
-                                state.InTransaction = false;
-
-                                // DO NOT REMOVE THIS
-                                // This is checked multiple times, we must confirm this WalEnd too,
-                                // since the whole transaction will repeat otherwise.
-                                state.LastWalEnd = message.WalEnd;
-
-                                await AtBoundaryAsync((ulong)commitMsg.TransactionEndLsn).ConfigureAwait(false);
-
-                                // a full batch that waited for the end of its transaction
-                                if (_options.ConfirmOnTransactionBoundary && state.UnconfirmedCount >= _options.BatchSize)
+                                if (message is RelationMessage rel)
                                 {
-                                    state.IdleConfirmTimer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+                                    changedRelations.Add(rel.RelationId);
 
-                                    await ConfirmAsync(state).ConfigureAwait(false);
-                                }
+                                    var relationEntry = _relations.Set(rel, state.MessagePublisher is IRowPublisher ? _rowReader : null);
 
-                                continue;
-                            }
+                                    ValidatePartitionKeyColumns(rel, relationEntry.Name);
 
-                            if (message is LogicalDecodingMessage logicalMsg && logicalMsg.Prefix == "pg2j_keepalive")
-                            {
-                                state.LastWalEnd = message.WalEnd;
-
-                                await AtBoundaryAsync((ulong)logicalMsg.MessageLsn).ConfigureAwait(false);
-                                continue;
-                            }
-
-                            if (message is LogicalDecodingMessage nonTxMsg && (nonTxMsg.Flags & 1) == 0)
-                            {
-                                // A non-transactional message is sent outside of Begin/Commit, as soon as it is decoded,
-                                // so it has no transaction of its own - without this it would inherit the deduplication
-                                // key of the previous transaction (or 0/1 after a reconnect, and be skipped as a duplicate).
-                                // Its own LSN is a valid key: it is decoded in WAL order, and every transaction sent
-                                // after it commits at a higher LSN. The counter is incremented to 1 below.
-                                replicationMessage.TransactionFinalLsn = (ulong)nonTxMsg.MessageLsn;
-                                replicationMessage.CommitTimeStamp = nonTxMsg.ServerClock;
-                                replicationMessage.Epoch = lineage.Epoch;
-                                replicationMessage.Timeline = lineage.GetTimeline(replicationMessage.TransactionFinalLsn);
-                                replicationMessage.MessageNo = 0UL;
-                            }
-
-                            // a non-transactional message comes between transactions, so it is never skipped as replicated
-                            if (!isReplicated
-                                && (message is InsertMessage ||
-                                    message is DefaultUpdateMessage ||
-                                    message is FullUpdateMessage ||
-                                    message is IndexUpdateMessage ||
-                                    message is KeyDeleteMessage ||
-                                    message is FullDeleteMessage ||
-                                    message is LogicalDecodingMessage))
-                            {
-                                replicationMessage.Message = message;
-                                replicationMessage.MessageNo++;
-
-                                // up to the position the publisher returned, (0, 0, 0, 0) for one that keeps none
-                                if (startingUp
-                                    && SourceLineage.IsAtOrBefore(replicationMessage.Epoch,
-                                                                  replicationMessage.Timeline,
-                                                                  replicationMessage.TransactionFinalLsn,
-                                                                  replicationMessage.MessageNo,
-                                                                  lastPublished))
-                                {
-                                    // already processed
-                                    skippedCount++;
+                                    // Relation Message has WalEnd=0/0
                                     continue;
                                 }
 
-                                if (startingUp && skippedCount > 0)
+                                if (message is TypeMessage typeMsg)
                                 {
-                                    _logger?.LogWarning("Deduplication enabled, skipped {SkippedCount} already published messages.", skippedCount);
+                                    _writer.AddType(typeMsg);
+                                    _rowReader.AddType(typeMsg);
+                                    continue;
                                 }
 
-                                startingUp = false;
-
-                                var relation = TableSync.GetRelation(message);
-
-                                // Our own bookkeeping tables are part of a FOR ALL TABLES publication.
-                                // A table that is being synced is published by its sync worker.
-                                if (relation == null
-                                    || (relation.Namespace != TableSyncState.Schema
-                                        && tableSync.ShouldPublish(relation.RelationId, replicationMessage.TransactionFinalLsn)))
+                                if (message is BeginMessage beginMsg)
                                 {
-                                    replicationMessage.HasRelationChanged = relation != null && changedRelations.Remove(relation.RelationId);
-                                    var rowPublisher = state.MessagePublisher as IRowPublisher;
-
-                                    // one lookup per row: the name, and the table for a row publisher
-                                    var entry = relation != null ? _relations.Get(relation, rowPublisher != null ? _rowReader : null) : null;
-
-                                    replicationMessage.TableName = entry?.Name ?? "";
-
-                                    if (entry != null && rowPublisher != null)
-                                    {
-                                        var row = await _rowReader.ReadAsync(replicationMessage, entry, cancellationToken)
-                                            .ConfigureAwait(false);
-
-                                        await rowPublisher.PublishRowAsync(row, cancellationToken)
-                                            .ConfigureAwait(false);
-                                    }
-                                    else
-                                    {
-                                        var jsonMessage = await _writer.WriteMessageAsync(replicationMessage, cancellationToken)
-                                            .ConfigureAwait(false);
-
-                                        await state.MessagePublisher.PublishAsync(jsonMessage, cancellationToken)
-                                            .ConfigureAwait(false);
-                                    }
-
-                                    MetricsHelper.IncrementPublishCounter();
+                                    replicationMessage.CommitTimeStamp = beginMsg.TransactionCommitTimestamp;
+                                    replicationMessage.TransactionFinalLsn = (ulong)beginMsg.TransactionFinalLsn;
+                                    replicationMessage.Epoch = lineage.Epoch;
+                                    replicationMessage.Timeline = lineage.GetTimeline(replicationMessage.TransactionFinalLsn);
+                                    replicationMessage.MessageNo = 0UL;
+                                    isReplicated = false;
+                                    state.InTransaction = true;
+                                    continue;
                                 }
+
+                                // sent after the Begin of a transaction that came by replication
+                                if (message is OriginMessage)
+                                {
+                                    isReplicated = _options.SkipReplicatedChanges;
+                                }
+
+                                if (message is CommitMessage commitMsg)
+                                {
+                                    isReplicated = false;
+                                    state.InTransaction = false;
+
+                                    // DO NOT REMOVE THIS
+                                    // This is checked multiple times, we must confirm this WalEnd too,
+                                    // since the whole transaction will repeat otherwise.
+                                    state.LastWalEnd = message.WalEnd;
+
+                                    await AtBoundaryAsync((ulong)commitMsg.TransactionEndLsn).ConfigureAwait(false);
+
+                                    // a full batch that waited for the end of its transaction
+                                    if (_options.ConfirmOnTransactionBoundary && state.UnconfirmedCount >= _options.BatchSize)
+                                    {
+                                        state.IdleConfirmTimer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+
+                                        await ConfirmAsync(state).ConfigureAwait(false);
+                                    }
+
+                                    continue;
+                                }
+
+                                if (message is LogicalDecodingMessage logicalMsg && logicalMsg.Prefix == "pg2j_keepalive")
+                                {
+                                    state.LastWalEnd = message.WalEnd;
+
+                                    await AtBoundaryAsync((ulong)logicalMsg.MessageLsn).ConfigureAwait(false);
+                                    continue;
+                                }
+
+                                if (message is LogicalDecodingMessage nonTxMsg && (nonTxMsg.Flags & 1) == 0)
+                                {
+                                    // A non-transactional message is sent outside of Begin/Commit, as soon as it is decoded,
+                                    // so it has no transaction of its own - without this it would inherit the deduplication
+                                    // key of the previous transaction (or 0/1 after a reconnect, and be skipped as a duplicate).
+                                    // Its own LSN is a valid key: it is decoded in WAL order, and every transaction sent
+                                    // after it commits at a higher LSN. The counter is incremented to 1 below.
+                                    replicationMessage.TransactionFinalLsn = (ulong)nonTxMsg.MessageLsn;
+                                    replicationMessage.CommitTimeStamp = nonTxMsg.ServerClock;
+                                    replicationMessage.Epoch = lineage.Epoch;
+                                    replicationMessage.Timeline = lineage.GetTimeline(replicationMessage.TransactionFinalLsn);
+                                    replicationMessage.MessageNo = 0UL;
+                                }
+
+                                // a non-transactional message comes between transactions, so it is never skipped as replicated
+                                if (!isReplicated
+                                    && (message is InsertMessage ||
+                                        message is DefaultUpdateMessage ||
+                                        message is FullUpdateMessage ||
+                                        message is IndexUpdateMessage ||
+                                        message is KeyDeleteMessage ||
+                                        message is FullDeleteMessage ||
+                                        message is LogicalDecodingMessage))
+                                {
+                                    replicationMessage.Message = message;
+                                    replicationMessage.MessageNo++;
+
+                                    // up to the position the publisher returned, (0, 0, 0, 0) for one that keeps none
+                                    if (startingUp
+                                        && SourceLineage.IsAtOrBefore(replicationMessage.Epoch,
+                                                                      replicationMessage.Timeline,
+                                                                      replicationMessage.TransactionFinalLsn,
+                                                                      replicationMessage.MessageNo,
+                                                                      lastPublished))
+                                    {
+                                        // already processed
+                                        skippedCount++;
+                                        continue;
+                                    }
+
+                                    if (startingUp && skippedCount > 0)
+                                    {
+                                        _logger?.LogWarning("Deduplication enabled, skipped {SkippedCount} already published messages.", skippedCount);
+                                    }
+
+                                    startingUp = false;
+
+                                    var relation = TableSync.GetRelation(message);
+
+                                    // Our own bookkeeping tables are part of a FOR ALL TABLES publication.
+                                    // A table that is being synced is published by its sync worker.
+                                    if (relation == null
+                                        || (relation.Namespace != TableSyncState.Schema
+                                            && tableSync.ShouldPublish(relation.RelationId, replicationMessage.TransactionFinalLsn)))
+                                    {
+                                        replicationMessage.HasRelationChanged = relation != null && changedRelations.Remove(relation.RelationId);
+                                        var rowPublisher = state.MessagePublisher as IRowPublisher;
+
+                                        // one lookup per row: the name, and the table for a row publisher
+                                        var entry = relation != null ? _relations.Get(relation, rowPublisher != null ? _rowReader : null) : null;
+
+                                        replicationMessage.TableName = entry?.Name ?? "";
+
+                                        if (entry != null && rowPublisher != null)
+                                        {
+                                            var row = await _rowReader.ReadAsync(replicationMessage, entry, cancellationToken)
+                                                .ConfigureAwait(false);
+
+                                            await rowPublisher.PublishRowAsync(row, cancellationToken)
+                                                .ConfigureAwait(false);
+                                        }
+                                        else
+                                        {
+                                            var jsonMessage = await _writer.WriteMessageAsync(replicationMessage, cancellationToken)
+                                                .ConfigureAwait(false);
+
+                                            await state.MessagePublisher.PublishAsync(jsonMessage, cancellationToken)
+                                                .ConfigureAwait(false);
+                                        }
+
+                                        MetricsHelper.IncrementPublishCounter();
+                                    }
+                                }
+
+                                // set the lastWalEnd to be sent in status update only after the message was published
+                                state.LastWalEnd = message.WalEnd;
+
+                                if (message is LogicalDecodingMessage outsideTransaction && (outsideTransaction.Flags & 1) == 0)
+                                {
+                                    await AtBoundaryAsync((ulong)outsideTransaction.MessageLsn).ConfigureAwait(false);
+                                }
+
+                                if (++state.UnconfirmedCount < _options.BatchSize)
+                                {
+                                    continue;
+                                }
+
+                                // the batch is confirmed at the commit of this transaction
+                                if (_options.ConfirmOnTransactionBoundary && state.InTransaction)
+                                {
+                                    WarnOfLargeBatch(_logger, state.UnconfirmedCount, _options.BatchSize);
+                                    continue;
+                                }
+
+                                state.IdleConfirmTimer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+
+                                await ConfirmAsync(state).ConfigureAwait(false);
+
+                                _logger.SafeLogDebug("Confirmed PostgreSQL");
                             }
-
-                            // set the lastWalEnd to be sent in status update only after the message was published
-                            state.LastWalEnd = message.WalEnd;
-
-                            if (message is LogicalDecodingMessage outsideTransaction && (outsideTransaction.Flags & 1) == 0)
+                            catch
                             {
-                                await AtBoundaryAsync((ulong)outsideTransaction.MessageLsn).ConfigureAwait(false);
+                                // still in the lock: the idle confirm, which may be waiting for it, must not confirm a publisher
+                                // that failed in the middle of a message; the state is disposed after the lock is released
+                                state.IsFailed = true;
+                                throw;
                             }
-
-                            if (++state.UnconfirmedCount < _options.BatchSize)
-                            {
-                                continue;
-                            }
-
-                            // the batch is confirmed at the commit of this transaction
-                            if (_options.ConfirmOnTransactionBoundary && state.InTransaction)
-                            {
-                                WarnOfLargeBatch(_logger, state.UnconfirmedCount, _options.BatchSize);
-                                continue;
-                            }
-
-                            state.IdleConfirmTimer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
-
-                            await ConfirmAsync(state).ConfigureAwait(false);
-
-                            _logger.SafeLogDebug("Confirmed PostgreSQL");
                         }
                     }
                 }
@@ -534,7 +547,7 @@ namespace PgOutput2Json
                 using (await _lock.LockAsync(cs.CancellationToken).ConfigureAwait(false))
                 {
                     // check for disposal inside the lock. In a transaction the confirm waits: the Commit sets the timer again
-                    if (!cs.IsDisposed && cs.Connection != null && cs.MessagePublisher != null
+                    if (!cs.IsDisposed && !cs.IsFailed && cs.Connection != null && cs.MessagePublisher != null
                         && !(_options.ConfirmOnTransactionBoundary && cs.InTransaction))
                     {
                         await ConfirmAsync(cs).ConfigureAwait(false);
