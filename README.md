@@ -551,6 +551,8 @@ JSON messages will be published to the specified Redis stream. If a stream name 
 
 > **Note:** The table name is always qualified with the schema using the `.` character.
 
+The output connects with its own copy of `options.Redis`, with `BacklogPolicy = BacklogPolicy.FailFast`. By default StackExchange.Redis keeps the commands issued while it is disconnected and sends them once it is connected again, after the ones that failed with the connection, so a stream would get later changes before the replay of the failed ones, and a consumer that keeps a watermark would skip that replay. When the connection fails, the publisher stops instead, and the batch is published again on a new connection. At most the batch size of commands wait for their answer: in a larger batch (a large transaction with `WithConfirmOnTransactionBoundary`) the next one waits for the oldest.
+
 ## 7. Using SQLite
 
 PgOutput2Json supports copying modified PostgreSQL rows to SQLite. By default, rows are copied only when they change, using logical replication. 

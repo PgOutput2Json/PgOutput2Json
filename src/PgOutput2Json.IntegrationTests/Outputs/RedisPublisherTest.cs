@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
@@ -21,6 +22,115 @@ namespace PgOutput2Json.IntegrationTests.Outputs
         private static async Task<List<string>> ReadStreamAsync(IDatabase database, string stream)
         {
             return (await database.StreamRangeAsync(stream)).Select(entry => entry["m"].ToString()).ToList();
+        }
+
+        /// <summary>
+        /// The connection of the publisher is killed while it publishes a large transaction. Nothing may reach the stream
+        /// after the commands that failed, before their replay: a consumer that keeps a watermark (the highest position
+        /// it has seen) would skip the replay and lose them. So the stream read with a watermark has every row.
+        /// </summary>
+        [TestMethod]
+        public async Task Dropped_connection_should_leave_no_gap_in_the_stream()
+        {
+            const string name = "om_redis_drop";
+            const int count = 100_000;
+
+            using var redis = await ConnectAsync();
+
+            var database = redis.GetDatabase();
+
+            // CLIENT LIST and KILL need the admin mode
+            var admin = ConfigurationOptions.Parse(redis.Configuration);
+
+            admin.AllowAdmin = true;
+
+            using var adminRedis = await ConnectionMultiplexer.ConnectAsync(admin);
+
+            var server = adminRedis.GetServer(adminRedis.GetEndPoints()[0]);
+
+            await Db.ExecuteAsync($@"
+                CREATE TABLE {name} (id int PRIMARY KEY, v text);
+                CREATE PUBLICATION {name}_pub FOR TABLE {name};");
+
+            await Db.CreateSlotAsync($"{name}_slot");
+
+            var configuration = ConfigurationOptions.Parse(redis.Configuration);
+
+            configuration.ClientName = name;
+
+            using var logs = new CollectingLoggerFactory();
+
+            var builder = PgOutput2JsonBuilder.Create()
+                .WithLoggerFactory(logs)
+                .WithPgConnectionString(Containers.PgConnectionString)
+                .WithPgPublications($"{name}_pub")
+                .WithPgReplicationSlot($"{name}_slot")
+                .WithReconnectDelay(TimeSpan.FromMilliseconds(500))
+                .UseRedis(options =>
+                {
+                    options.StreamName = name;
+                    options.Redis = configuration;
+                })
+                .WithConfirmOnTransactionBoundary();
+
+            await using (new RunningListener(builder))
+            {
+                // one transaction: one batch, published while the connection is killed
+                await Db.ExecuteAsync($"INSERT INTO {name} SELECT i, 'v' FROM generate_series(1, {count}) i");
+
+                await Wait.UntilAsync(async () => await database.StreamLengthAsync(name) > 0, "the first messages");
+
+                for (var i = 0; i < 10; i++)
+                {
+                    var clients = (await server.ExecuteAsync("CLIENT", "LIST")).ToString()!
+                        .Split('\n')
+                        .Where(line => line.Contains($" name={name} "))
+                        .Select(line => line.Split(' ')[0]["id=".Length..]);
+
+                    foreach (var id in clients)
+                    {
+                        await server.ExecuteAsync("CLIENT", "KILL", "ID", id);
+                    }
+
+                    await Task.Delay(100);
+                }
+
+                // the stream gets the whole replay after the last failure: it ends with the last row
+                await Wait.UntilAsync(async () => (await database.StreamRangeAsync(name, "-", "+", 1, Order.Descending)) is [var last]
+                    && System.Text.Json.JsonDocument.Parse(last["m"].ToString()).RootElement.GetProperty("r").GetProperty("id").GetInt32() == count,
+                    $"the last row ({logs})", 120);
+            }
+
+            var entries = await database.StreamRangeAsync(name);
+            var ids = ReadWithWatermark(entries);
+
+            Assert.AreEqual(count, ids.Count, $"a consumer with a watermark got {ids.Count} rows of {count}, from {entries.Length} messages: the stream has a gap");
+            CollectionAssert.AreEqual(Enumerable.Range(1, count).ToList(), ids);
+        }
+
+        /// <summary>
+        /// The ids of the rows a consumer applies that skips every message at or below the highest position it has seen.
+        /// </summary>
+        private static List<int> ReadWithWatermark(StreamEntry[] entries)
+        {
+            var ids = new List<int>();
+
+            (ulong W, ulong N) watermark = (0, 0);
+
+            foreach (var entry in entries)
+            {
+                using var json = System.Text.Json.JsonDocument.Parse(entry["m"].ToString());
+
+                var position = (json.RootElement.GetProperty("w").GetUInt64(), json.RootElement.GetProperty("n").GetUInt64());
+
+                if (position.CompareTo(watermark) <= 0) continue;
+
+                watermark = position;
+
+                ids.Add(json.RootElement.GetProperty("r").GetProperty("id").GetInt32());
+            }
+
+            return ids;
         }
 
         [TestMethod]

@@ -16,10 +16,31 @@ namespace PgOutput2Json.Redis
             _logger = logger;
         }
 
+        /// <summary>
+        /// The commands issued and not yet answered, besides the confirm: the batch size, set by the factory.
+        /// </summary>
+        internal int MaxPendingCommands { get; init; } = int.MaxValue;
+
         public override async Task PublishAsync(JsonMessage msg, CancellationToken token)
         {
-            _redis ??= await ConnectionMultiplexer.ConnectAsync(_options.Redis)
-                .ConfigureAwait(false);
+            _redis ??= await ConnectAsync().ConfigureAwait(false);
+
+            // Nothing may be sent after a command that failed: it would be in the stream before the replay of the
+            // failed one, and a consumer that keeps a watermark would skip that replay. The client reconnects by
+            // itself, so the publisher stops at the first failure; the listener replays the batch on a new connection.
+            if (_connectionFailure is { } failure)
+            {
+                throw new InvalidOperationException("The connection to Redis failed while publishing the batch", failure);
+            }
+
+            // a batch larger than the batch size (a large transaction with ConfirmOnTransactionBoundary) waits for
+            // the oldest command: the commands and their JSON are not held for the whole batch
+            if (_publishedTasks.Count - _confirmedCount >= MaxPendingCommands)
+            {
+                var oldest = _publishedTasks[_confirmedCount++];
+
+                await oldest.ConfigureAwait(false);
+            }
 
             var json = msg.Json.ToString();
             var tableName = msg.TableName;
@@ -83,9 +104,11 @@ namespace PgOutput2Json.Redis
 
         public override async Task ConfirmAsync(CancellationToken token)
         {
-            foreach (var pt in _publishedTasks)
+            for (var i = _confirmedCount; i < _publishedTasks.Count; i++)
             {
-                await pt.ConfigureAwait(false);
+                var task = _publishedTasks[i];
+
+                await task.ConfigureAwait(false);
             }
 
             DisposeTasks();
@@ -95,6 +118,33 @@ namespace PgOutput2Json.Redis
         {
             _publishedTasks.TryDispose(_logger);
             _publishedTasks.Clear();
+            _confirmedCount = 0;
+        }
+
+        /// <summary>
+        /// The user's configuration with the backlog policy FailFast: by default the client keeps the commands issued
+        /// while it is disconnected and sends them when it is connected again, after the ones that failed with the
+        /// connection. The connection is the publisher's own, and a failure of it stops the publisher.
+        /// </summary>
+        private async Task<ConnectionMultiplexer> ConnectAsync()
+        {
+            var configuration = _options.Redis.Clone();
+
+            configuration.BacklogPolicy = BacklogPolicy.FailFast;
+
+            var redis = await ConnectionMultiplexer.ConnectAsync(configuration).ConfigureAwait(false);
+
+            redis.ConnectionFailed += (_, args) =>
+            {
+                // the commands go over the interactive connection, also PUBLISH; the one for subscriptions is not used
+                if (args.ConnectionType != ConnectionType.Interactive) return;
+
+                _connectionFailure ??= args.Exception ?? new InvalidOperationException($"The connection to {args.EndPoint} failed: {args.FailureType}");
+
+                _logger?.LogWarning(args.Exception, "The connection to Redis failed ({FailureType}): the batch is published again on a new connection", args.FailureType);
+            };
+
+            return redis;
         }
 
         public override async ValueTask DisposeAsync()
@@ -108,6 +158,11 @@ namespace PgOutput2Json.Redis
         private ConnectionMultiplexer? _redis;
 
         private List<Task> _publishedTasks = [];
+
+        // the tasks at the start of _publishedTasks already awaited
+        private int _confirmedCount;
+
+        private volatile Exception? _connectionFailure;
 
         private readonly RedisPublisherOptions _options;
         private readonly ILogger<RedisPublisher>? _logger;
