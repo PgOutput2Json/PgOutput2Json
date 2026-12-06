@@ -123,6 +123,67 @@ namespace PgOutput2Json.IntegrationTests.Outputs
         }
 
         /// <summary>
+        /// After a failover the new primary writes from the switch point of its timeline again, at LSNs the old one had
+        /// used for changes it lost; and a switch to another cluster starts a new epoch. The version is the whole key, so
+        /// the later change wins although its LSN is lower, and a copied row stays below the changes of its epoch.
+        /// </summary>
+        [TestMethod]
+        public async Task Change_of_a_later_timeline_or_epoch_should_win_at_a_lower_lsn()
+        {
+            const string name = "clk_lineage";
+
+            var endpoint = await Containers.GetClickHouseEndpointAsync();
+
+            var factory = PgOutput2JsonBuilder.Create().UseClickHouse(options => Configure(options, endpoint)).MessagePublisherFactory!;
+
+            // (change, epoch, timeline, LSN): row 1 is changed on a later timeline, row 2 in a later epoch, row 3 is
+            // copied in the new epoch after a change of the earlier one
+            var changes = new (string Json, uint Epoch, uint Timeline, ulong Lsn)[]
+            {
+                ("""{"c":"I","r":[1,"lost"]}""", 1, 2, 1000),
+                ("""{"c":"I","r":[2,"old cluster"]}""", 1, 7, 1000),
+                ("""{"c":"I","r":[3,"old cluster"]}""", 1, 7, 1000),
+                ("""{"c":"U","r":[1,"new primary"]}""", 1, 3, 500),
+                ("""{"c":"U","r":[2,"new cluster"]}""", 2, 1, 10),
+                ("""{"c":"C","r":[3,"copy"]}""", 2, 0, 0),
+                ("""{"c":"C","r":[4,"copy"]}""", 2, 0, 0),
+                ("""{"c":"U","r":[4,"changed"]}""", 2, 1, 20),
+            };
+
+            await using (var publisher = factory.CreateMessagePublisher(new ReplicationListenerOptions(), $"{name}_slot", null))
+            {
+                for (var i = 0; i < changes.Length; i++)
+                {
+                    var (json, epoch, timeline, lsn) = changes[i];
+
+                    var message = new JsonMessage { TxFinalLsn = lsn, MessageNo = lsn == 0 ? 0 : 1UL, Epoch = epoch, Timeline = timeline };
+
+                    message.TableName = $"public.{name}";
+                    message.SchemaName = "public";
+                    message.RelationName = name;
+
+                    message.Json.Append(json, 0, 9)
+                        .Append($"\"w\":{message.TxFinalLsn},\"n\":{message.MessageNo},\"e\":{epoch},\"tl\":{timeline},")
+                        .Append(i == 0 ? $"\"s\":[\"public.{name}\",[\"id\",1,23],[\"v\",0,25]]," : "")
+                        .Append(json, 9, json.Length - 9);
+
+                    await publisher.PublishAsync(message, default);
+                }
+
+                await publisher.ConfirmAsync(default);
+            }
+
+            Assert.AreEqual(
+                """
+                [1,"new primary"]
+                [2,"new cluster"]
+                [3,"copy"]
+                [4,"changed"]
+                """.ReplaceLineEndings("\n"),
+                await ReadAsync(endpoint, name));
+        }
+
+        /// <summary>
         /// Runs a listener with ClickHouse as the output on a publication of the tables, while <paramref name="changeAsync"/> runs.
         /// </summary>
         private static async Task<string> RunAsync(string name, string tables, Func<string, Task> changeAsync, Action<ClickHousePublisherOptions>? configure = null,
