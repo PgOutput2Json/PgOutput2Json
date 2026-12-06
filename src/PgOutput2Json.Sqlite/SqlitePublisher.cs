@@ -24,8 +24,8 @@ namespace PgOutput2Json.Sqlite
 
         private readonly Dictionary<string, TableContext> _tables = [];
 
-        private ulong _lastWalEnd;
-        private ulong _lastMessageNo;
+        // the whole deduplication key of the last change of the batch, saved with it
+        private StorePosition _lastPosition;
 
         private readonly Utf8Buffer _utf8 = new();
 
@@ -60,7 +60,7 @@ namespace PgOutput2Json.Sqlite
 
             await ApplyChangeAsync(connection, _tableName, msg.SchemaName, msg.RelationName, doc, token).ConfigureAwait(false);
 
-            SetPosition(msg.IsTableSync, msg.TxFinalLsn, msg.MessageNo);
+            SetPosition(msg.IsTableSync, StorePosition.Of(msg));
         }
 
         /// <summary>
@@ -87,16 +87,15 @@ namespace PgOutput2Json.Sqlite
 
             await ApplyChangeAsync(connection, table, changeType, keyValues, rowValues, token).ConfigureAwait(false);
 
-            SetPosition(row.IsTableSync, row.TxFinalLsn, row.MessageNo);
+            SetPosition(row.IsTableSync, StorePosition.Of(row));
         }
 
-        private void SetPosition(bool isTableSync, ulong txFinalLsn, ulong messageNo)
+        private void SetPosition(bool isTableSync, StorePosition position)
         {
             // the messages of a table sync are behind the main stream - they must not move the saved position
             if (!isTableSync)
             {
-                _lastWalEnd = txFinalLsn;
-                _lastMessageNo = messageNo;
+                _lastPosition = position;
             }
         }
 
@@ -179,9 +178,9 @@ namespace PgOutput2Json.Sqlite
             try
             {
                 // nothing to save if the batch had only table sync messages
-                if (_connection != null && (_lastWalEnd != 0 || _lastMessageNo != 0))
+                if (_connection != null && !_lastPosition.IsEmpty)
                 {
-                    await _connection.SetWalEndAsync(_options.SubscriptionName, _lastWalEnd, _lastMessageNo, token).ConfigureAwait(false);
+                    await _connection.SetPositionAsync(_options.SubscriptionName, _lastPosition, token).ConfigureAwait(false);
                 }
 
                 await _transaction.CommitAsync(token).ConfigureAwait(false);
@@ -189,8 +188,7 @@ namespace PgOutput2Json.Sqlite
             finally
             {
                 _transaction = null;
-                _lastWalEnd = 0;
-                _lastMessageNo = 0;
+                _lastPosition = default;
 
                 // prepared commands keep a reference to the transaction they are bound to -
                 // clear it so they never hold a completed transaction
@@ -210,9 +208,16 @@ namespace PgOutput2Json.Sqlite
 
         public override async Task<(ulong, ulong)> GetLastPublishedWalSeqAsync(CancellationToken token)
         {
+            var position = await GetLastPublishedPositionAsync(token).ConfigureAwait(false);
+
+            return (position.TxFinalLsn, position.MessageNo);
+        }
+
+        public override async Task<(uint Epoch, uint Timeline, ulong TxFinalLsn, ulong MessageNo)> GetLastPublishedPositionAsync(CancellationToken token)
+        {
             var cn = await EnsureConnectionAsync(token).ConfigureAwait(false);
 
-            return await cn.GetWalEndAsync(_options.SubscriptionName, token).ConfigureAwait(false);
+            return (await cn.GetPositionAsync(_options.SubscriptionName, token).ConfigureAwait(false)).ToTuple();
         }
 
         public override async ValueTask DisposeAsync()

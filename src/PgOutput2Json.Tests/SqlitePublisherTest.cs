@@ -121,17 +121,20 @@ namespace PgOutput2Json.Tests
                 await using (var publisher = new SqlitePublisher(options, null))
                 {
                     Assert.AreEqual((200UL, 5UL), await publisher.GetLastPublishedWalSeqAsync(CancellationToken.None));
+                    Assert.AreEqual((0U, 0U, 200UL, 5UL), await publisher.GetLastPublishedPositionAsync(CancellationToken.None));
 
-                    await publisher.PublishAsync(CreateMessage("{\"c\":\"I\",\"s\":[\"test_table\",[\"id\",1,23]],\"r\":[1]}", 300, 1), CancellationToken.None);
+                    // the whole key is saved from now on
+                    await publisher.PublishAsync(CreateMessage("{\"c\":\"I\",\"s\":[\"test_table\",[\"id\",1,23]],\"r\":[1]}", 300, 1, epoch: 2, timeline: 3), CancellationToken.None);
                     await publisher.ConfirmAsync(CancellationToken.None);
                 }
 
-                Assert.AreEqual("300/1", await ConfigAsync("SELECT cfg_value FROM __pg2j_config WHERE cfg_key = 'Position:orders'"));
+                Assert.AreEqual("2/3/300/1", await ConfigAsync("SELECT cfg_value FROM __pg2j_config WHERE cfg_key = 'Position:orders'"));
                 Assert.AreEqual("0", await ConfigAsync("SELECT CAST(count(*) AS TEXT) FROM __pg2j_config WHERE cfg_key IN ('Position', 'WalEnd', 'MessageNo')"));
 
                 await using (var publisher = new SqlitePublisher(options, null))
                 {
                     Assert.AreEqual((300UL, 1UL), await publisher.GetLastPublishedWalSeqAsync(CancellationToken.None));
+                    Assert.AreEqual((2U, 3U, 300UL, 1UL), await publisher.GetLastPublishedPositionAsync(CancellationToken.None));
                 }
 
                 // another subscription into the same store starts from nothing
@@ -325,9 +328,9 @@ namespace PgOutput2Json.Tests
             });
         }
 
-        private static JsonMessage CreateMessage(string json, ulong txFinalLsn = 0, ulong messageNo = 0, bool isTableSync = false)
+        private static JsonMessage CreateMessage(string json, ulong txFinalLsn = 0, ulong messageNo = 0, bool isTableSync = false, uint epoch = 0, uint timeline = 0)
         {
-            var msg = new JsonMessage { TxFinalLsn = txFinalLsn, MessageNo = messageNo, IsTableSync = isTableSync };
+            var msg = new JsonMessage { TxFinalLsn = txFinalLsn, MessageNo = messageNo, IsTableSync = isTableSync, Epoch = epoch, Timeline = timeline };
 
             msg.TableName = "public.test_table";
             msg.SchemaName = "public";

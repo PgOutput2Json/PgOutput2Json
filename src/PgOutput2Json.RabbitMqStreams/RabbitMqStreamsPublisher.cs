@@ -23,13 +23,20 @@ namespace PgOutput2Json.RabbitMqStreams
             _logger = loggerFactory?.CreateLogger<RabbitMqStreamsPublisher>();
         }
 
-        /// <summary>
-        /// The position ("w" and "n") of the last message in the stream, which only this listener writes (a single stream,
-        /// without the initial copy): the listener skips the replayed changes up to it. (0, 0) for an empty stream.
-        /// </summary>
         public override async Task<(ulong, ulong)> GetLastPublishedWalSeqAsync(CancellationToken token)
         {
-            if (!_options.UseDeduplication) return (0, 0);
+            var position = await GetLastPublishedPositionAsync(token).ConfigureAwait(false);
+
+            return (position.TxFinalLsn, position.MessageNo);
+        }
+
+        /// <summary>
+        /// The position ("e", "tl", "w" and "n") of the last message in the stream, which only this listener writes (a single
+        /// stream, without the initial copy): the listener skips the replayed changes up to it. Zeros for an empty stream.
+        /// </summary>
+        public override async Task<(uint Epoch, uint Timeline, ulong TxFinalLsn, ulong MessageNo)> GetLastPublishedPositionAsync(CancellationToken token)
+        {
+            if (!_options.UseDeduplication) return default;
 
             var streamSystem = await EnsureStreamSystemAsync().ConfigureAwait(false);
 
@@ -41,7 +48,7 @@ namespace PgOutput2Json.RabbitMqStreams
             }
             catch (OffsetNotFoundException)
             {
-                return (0, 0);
+                return default;
             }
 
             var last = new TaskCompletionSource<Message>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -86,9 +93,9 @@ namespace PgOutput2Json.RabbitMqStreams
                 var position = ReadPosition(message.Data.Contents)
                     ?? throw new InvalidOperationException($"The last message of the stream {_options.StreamName} has no \"w\" and \"n\": with UseDeduplication only the listener may write to it");
 
-                _logger?.LogInformation("Last position in {StreamName}: {Wal}/{MessageNo}", _options.StreamName, position.Item1, position.Item2);
+                _logger?.LogInformation("Last position in {StreamName}: {Position}", _options.StreamName, position);
 
-                return position;
+                return position.ToTuple();
             }
             finally
             {
@@ -96,8 +103,11 @@ namespace PgOutput2Json.RabbitMqStreams
             }
         }
 
-        /// <summary>The "w" and "n" of a message of the listener, null if it has not both.</summary>
-        internal static (ulong, ulong)? ReadPosition(System.Buffers.ReadOnlySequence<byte> json)
+        /// <summary>
+        /// The "e", "tl", "w" and "n" of a message of the listener, null if it has not "w" and "n". A message of an earlier
+        /// version has no "e" and "tl": epoch 0, with the timeline not known.
+        /// </summary>
+        internal static StorePosition? ReadPosition(System.Buffers.ReadOnlySequence<byte> json)
         {
             try
             {
@@ -106,11 +116,14 @@ namespace PgOutput2Json.RabbitMqStreams
                 if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject) return null;
 
                 ulong? w = null, n = null;
+                uint? e = null, tl = null;
 
                 while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
                 {
                     var isW = reader.ValueTextEquals("w"u8);
-                    var isN = !isW && reader.ValueTextEquals("n"u8);
+                    var isN = reader.ValueTextEquals("n"u8);
+                    var isE = reader.ValueTextEquals("e"u8);
+                    var isTl = reader.ValueTextEquals("tl"u8);
 
                     if (!reader.Read()) return null;
 
@@ -121,16 +134,22 @@ namespace PgOutput2Json.RabbitMqStreams
 
                         if (isW) w = value; else n = value;
                     }
+                    else if (isE || isTl)
+                    {
+                        if (reader.TokenType != JsonTokenType.Number || !reader.TryGetUInt32(out var value)) return null;
+
+                        if (isE) e = value; else tl = value;
+                    }
                     else
                     {
                         reader.Skip();
                     }
 
-                    // both come first, after "c"
-                    if (w != null && n != null) return (w.Value, n.Value);
+                    // they come first, after "c"
+                    if (w != null && n != null && e != null && tl != null) break;
                 }
 
-                return null;
+                return w != null && n != null ? new StorePosition(e ?? 0, tl ?? 0, w.Value, n.Value) : null;
             }
             catch (JsonException)
             {

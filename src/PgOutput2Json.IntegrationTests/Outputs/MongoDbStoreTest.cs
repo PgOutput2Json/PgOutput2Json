@@ -423,19 +423,22 @@ namespace PgOutput2Json.IntegrationTests.Outputs
             await using (var publisher = new global::PgOutput2Json.MongoDb.MongoDbPublisher(options, null))
             {
                 Assert.AreEqual((200UL, 5UL), await publisher.GetLastPublishedWalSeqAsync(default));
+                Assert.AreEqual((0U, 0U, 200UL, 5UL), await publisher.GetLastPublishedPositionAsync(default));
 
-                await publisher.PublishAsync(StoreMessage.Create(300, 1), default);
+                // the whole key is saved from now on
+                await publisher.PublishAsync(StoreMessage.Create(300, 1, epoch: 2, timeline: 3), default);
                 await publisher.ConfirmAsync(default);
             }
 
             var position = await config.Find(Builders<BsonDocument>.Filter.Eq("_id", "Position:orders")).FirstAsync();
 
-            Assert.AreEqual("300/1", position["Value"].AsString);
+            Assert.AreEqual("2/3/300/1", position["Value"].AsString);
             Assert.AreEqual(0, await config.CountDocumentsAsync(Builders<BsonDocument>.Filter.In("_id", new[] { "Position", "WalEnd", "MessageNo" })));
 
             await using (var publisher = new global::PgOutput2Json.MongoDb.MongoDbPublisher(options, null))
             {
                 Assert.AreEqual((300UL, 1UL), await publisher.GetLastPublishedWalSeqAsync(default));
+                Assert.AreEqual((2U, 3U, 300UL, 1UL), await publisher.GetLastPublishedPositionAsync(default));
             }
 
             // another subscription into the same store starts from nothing

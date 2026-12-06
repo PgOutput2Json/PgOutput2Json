@@ -15,11 +15,11 @@ namespace PgOutput2Json.Sqlite
     {
         private const string ToastValue = "__TOAST__";
 
-        public static async Task<(ulong, ulong)> GetWalEndAsync(this SqliteConnection cn, string subscriptionName, CancellationToken token)
+        public static async Task<StorePosition> GetPositionAsync(this SqliteConnection cn, string subscriptionName, CancellationToken token)
         {
             var position = await cn.GetConfigAsync(ConfigKey.PositionOf(subscriptionName), token).ConfigureAwait(false);
 
-            if (position != null) return ParsePosition(position);
+            if (position != null) return StorePosition.Parse(position);
 
             // before version 2.2 the store had one position: the first subscription takes it. The old keys are removed first,
             // so that no other subscription takes it too; a stop in between only loses it, and the changes are written again
@@ -27,35 +27,22 @@ namespace PgOutput2Json.Sqlite
             var walEndValue = await cn.GetConfigAsync(ConfigKey.WalEnd, token).ConfigureAwait(false);
             var messageNoValue = await cn.GetConfigAsync(ConfigKey.MessageNo, token).ConfigureAwait(false);
 
-            if (oldPosition == null && walEndValue == null && messageNoValue == null) return (0, 0);
+            if (oldPosition == null && walEndValue == null && messageNoValue == null) return default;
 
             var walEnd = oldPosition != null
-                ? ParsePosition(oldPosition)
-                : (walEndValue != null ? ulong.Parse(walEndValue, CultureInfo.InvariantCulture) : 0,
-                   messageNoValue != null ? ulong.Parse(messageNoValue, CultureInfo.InvariantCulture) : 0);
+                ? StorePosition.Parse(oldPosition)
+                : new StorePosition(0, 0, walEndValue != null ? ulong.Parse(walEndValue, CultureInfo.InvariantCulture) : 0,
+                                    messageNoValue != null ? ulong.Parse(messageNoValue, CultureInfo.InvariantCulture) : 0);
 
             await cn.DeleteConfigAsync([ConfigKey.Position, ConfigKey.WalEnd, ConfigKey.MessageNo], token).ConfigureAwait(false);
-            await cn.SaveConfigAsync(ConfigKey.PositionOf(subscriptionName), FormatPosition(walEnd.Item1, walEnd.Item2), token).ConfigureAwait(false);
+            await cn.SaveConfigAsync(ConfigKey.PositionOf(subscriptionName), walEnd.Format(), token).ConfigureAwait(false);
 
             return walEnd;
         }
 
-        public static async Task SetWalEndAsync(this SqliteConnection cn, string subscriptionName, ulong walEnd, ulong messageNo, CancellationToken token)
+        public static async Task SetPositionAsync(this SqliteConnection cn, string subscriptionName, StorePosition position, CancellationToken token)
         {
-            await SaveConfigAsync(cn, ConfigKey.PositionOf(subscriptionName), FormatPosition(walEnd, messageNo), token).ConfigureAwait(false);
-        }
-
-        internal static string FormatPosition(ulong walEnd, ulong messageNo)
-        {
-            return string.Create(CultureInfo.InvariantCulture, $"{walEnd}/{messageNo}");
-        }
-
-        internal static (ulong, ulong) ParsePosition(string position)
-        {
-            var slash = position.IndexOf('/');
-
-            return (ulong.Parse(position.AsSpan(0, slash), CultureInfo.InvariantCulture),
-                    ulong.Parse(position.AsSpan(slash + 1), CultureInfo.InvariantCulture));
+            await SaveConfigAsync(cn, ConfigKey.PositionOf(subscriptionName), position.Format(), token).ConfigureAwait(false);
         }
 
         public static async Task DisableForeignKeysAsync(this SqliteConnection cn, CancellationToken token)
