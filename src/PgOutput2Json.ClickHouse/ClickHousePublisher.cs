@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
@@ -98,19 +99,18 @@ namespace PgOutput2Json.ClickHouse
             JsonElement? rowElement = root.TryGetProperty("r", out var r) ? r : null;
             JsonElement? keyElement = root.TryGetProperty("k", out var k) ? k : null;
 
-            await PublishAsync(table, changeType == "D", rowElement, keyElement, msg.TxFinalLsn, msg.MessageNo, token).ConfigureAwait(false);
+            await PublishAsync(table, changeType == "D", rowElement, keyElement, ClickHouseVersion.Of(msg), token).ConfigureAwait(false);
         }
 
-        private async Task PublishAsync(ClickHouseTable table, bool isDelete, JsonElement? rowElement, JsonElement? keyElement, ulong txFinalLsn, ulong messageNo, CancellationToken token)
+        private async Task PublishAsync(ClickHouseTable table, bool isDelete, JsonElement? rowElement, JsonElement? keyElement, UInt128 version, CancellationToken token)
         {
-            // the copied rows have version 0, so any change of the row wins over its copy
-            var version = GetVersion(txFinalLsn, messageNo);
+            // the copied rows have the lowest version of their epoch, so any change of the row wins over its copy
 
             if (isDelete)
             {
                 if (keyElement == null) throw new Exception($"Missing key in a delete of {table.QuotedName}");
 
-                AppendDelete(table, keyElement.Value, version, txFinalLsn, messageNo);
+                AppendDelete(table, keyElement.Value, version);
                 return;
             }
 
@@ -138,12 +138,12 @@ namespace PgOutput2Json.ClickHouse
             // an update of the key comes with the old key: the row with the old key is deleted
             if (keyElement != null && table.KeyColumns.Count > 0 && !IsSameKey(table, keyElement.Value, _row))
             {
-                AppendDelete(table, keyElement.Value, version, txFinalLsn, messageNo);
+                AppendDelete(table, keyElement.Value, version);
             }
 
             if (table.BinaryTypes != null)
             {
-                WriteBinaryRow(table, unchanged, txFinalLsn, messageNo);
+                WriteBinaryRow(table, unchanged, version);
                 return;
             }
 
@@ -165,10 +165,13 @@ namespace PgOutput2Json.ClickHouse
                 }
             }
 
-            line.Append(",\"").Append(version).Append("\",0]\n");
+            AppendVersion(line.Append(','), version).Append(",0]\n");
         }
 
-        private static string GetVersion(ulong txFinalLsn, ulong messageNo) => (((UInt128)txFinalLsn) << 64 | messageNo).ToString();
+        private static StringBuilder AppendVersion(StringBuilder line, UInt128 version)
+        {
+            return line.Append('"').Append(version.ToString(CultureInfo.InvariantCulture)).Append('"');
+        }
 
         // a value of a row as JSON, for the rows that go through the JSON code; and the JSON of a row or a key
         private readonly StringBuilder _json = new();
@@ -192,11 +195,11 @@ namespace PgOutput2Json.ClickHouse
                 throw new Exception($"The row of {table.QuotedName} has {values.Count} values, the schema has {table.Columns.Count} columns");
             }
 
-            var version = GetVersion(row.TxFinalLsn, row.MessageNo);
+            var version = ClickHouseVersion.Of(row);
 
             if (isDelete)
             {
-                AppendDelete(table, row.OldValues ?? throw new Exception($"Missing key in a delete of {table.QuotedName}"), version, row.TxFinalLsn, row.MessageNo);
+                AppendDelete(table, row.OldValues ?? throw new Exception($"Missing key in a delete of {table.QuotedName}"), version);
                 return;
             }
 
@@ -222,7 +225,7 @@ namespace PgOutput2Json.ClickHouse
                     RowBinaryValues.Write(writer, table.BinaryTypes[i], table.Columns[i], values![i], _server!);
                 }
 
-                RowBinaryValues.WriteVersion(writer, row.TxFinalLsn, row.MessageNo);
+                RowBinaryValues.WriteVersion(writer, version);
                 writer.WriteByte(0);
                 return;
             }
@@ -236,13 +239,13 @@ namespace PgOutput2Json.ClickHouse
                 AppendValue(line, table.Columns[i], values![i]);
             }
 
-            line.Append(",\"").Append(version).Append("\",0]\n");
+            AppendVersion(line.Append(','), version).Append(",0]\n");
         }
 
         /// <summary>
         /// A delete of a row of the library: the old values have the key columns.
         /// </summary>
-        private void AppendDelete(ClickHouseTable table, IReadOnlyList<RowValue> oldValues, string version, ulong txFinalLsn, ulong messageNo)
+        private void AppendDelete(ClickHouseTable table, IReadOnlyList<RowValue> oldValues, UInt128 version)
         {
             if (oldValues.Count != table.Columns.Count)
             {
@@ -263,7 +266,7 @@ namespace PgOutput2Json.ClickHouse
                     RowBinaryValues.Write(writer, table.BinaryKeyTypes[keyIndex++], table.Columns[i], oldValues[i], _server!);
                 }
 
-                RowBinaryValues.WriteVersion(writer, txFinalLsn, messageNo);
+                RowBinaryValues.WriteVersion(writer, version);
                 writer.WriteByte(1);
                 return;
             }
@@ -279,7 +282,7 @@ namespace PgOutput2Json.ClickHouse
                 line.Append(',');
             }
 
-            line.Append('"').Append(version).Append("\",1]\n");
+            AppendVersion(line, version).Append(",1]\n");
         }
 
         private async Task PublishAsJsonAsync(ClickHouseTable table, bool isDelete, ChangeRow row, CancellationToken token)
@@ -301,7 +304,7 @@ namespace PgOutput2Json.ClickHouse
                     keyDoc = JsonDocument.Parse(_keyJson.ToString());
                 }
 
-                await PublishAsync(table, isDelete, rowDoc?.RootElement, keyDoc?.RootElement, row.TxFinalLsn, row.MessageNo, token).ConfigureAwait(false);
+                await PublishAsync(table, isDelete, rowDoc?.RootElement, keyDoc?.RootElement, ClickHouseVersion.Of(row), token).ConfigureAwait(false);
             }
             finally
             {
@@ -416,7 +419,7 @@ namespace PgOutput2Json.ClickHouse
             }
         }
 
-        private void WriteBinaryRow(ClickHouseTable table, Dictionary<int, string>? unchanged, ulong transactionFinalLsn, ulong messageNo)
+        private void WriteBinaryRow(ClickHouseTable table, Dictionary<int, string>? unchanged, UInt128 version)
         {
             var writer = table.BinaryUpserts!;
 
@@ -437,7 +440,7 @@ namespace PgOutput2Json.ClickHouse
                 }
             }
 
-            RowBinaryValues.WriteVersion(writer, transactionFinalLsn, messageNo);
+            RowBinaryValues.WriteVersion(writer, version);
             writer.WriteByte(0);
         }
 
@@ -687,7 +690,7 @@ namespace PgOutput2Json.ClickHouse
             return result;
         }
 
-        private void AppendDelete(ClickHouseTable table, JsonElement keyElement, string version, ulong txFinalLsn, ulong messageNo)
+        private void AppendDelete(ClickHouseTable table, JsonElement keyElement, UInt128 version)
         {
             if (keyElement.GetArrayLength() != table.KeyColumns.Count)
             {
@@ -705,7 +708,7 @@ namespace PgOutput2Json.ClickHouse
                     RowBinaryValues.Write(writer, table.BinaryKeyTypes[i], table.KeyColumns[i], keyElement[i], _server!);
                 }
 
-                RowBinaryValues.WriteVersion(writer, txFinalLsn, messageNo);
+                RowBinaryValues.WriteVersion(writer, version);
                 writer.WriteByte(1);
                 return;
             }
@@ -719,7 +722,7 @@ namespace PgOutput2Json.ClickHouse
                 line.Append(',');
             }
 
-            line.Append('"').Append(version).Append("\",1]\n");
+            AppendVersion(line, version).Append(",1]\n");
         }
 
         internal static void AppendValue(StringBuilder line, ClickHouseColumn column, JsonElement value, ClickHouseServerInfo? server = null)

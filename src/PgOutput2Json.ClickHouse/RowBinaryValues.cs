@@ -705,12 +705,12 @@ namespace PgOutput2Json.ClickHouse
         }
 
         /// <summary>
-        /// The version of a row: a UInt128, the lowest 64 bits first.
+        /// The version of a row (<see cref="ClickHouseVersion"/>): a UInt128, the lowest 64 bits first.
         /// </summary>
-        public static void WriteVersion(RowBinaryWriter writer, ulong transactionFinalLsn, ulong messageNo)
+        public static void WriteVersion(RowBinaryWriter writer, UInt128 version)
         {
-            writer.WriteUInt64(messageNo);
-            writer.WriteUInt64(transactionFinalLsn);
+            writer.WriteUInt64((ulong)version);
+            writer.WriteUInt64((ulong)(version >> 64));
         }
     }
 }
