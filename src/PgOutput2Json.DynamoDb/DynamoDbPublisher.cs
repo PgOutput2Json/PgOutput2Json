@@ -51,8 +51,8 @@ namespace PgOutput2Json.DynamoDb
         /// </summary>
         private const string SortKeyName = "SK";
 
-        private ulong? _lastWal;
-        private ulong _lastMessageNo;
+        // the whole deduplication key of the last change, saved after the items
+        private StorePosition _lastPosition;
 
         public DynamoDbPublisher(DynamoDbPublisherOptions options, ILogger<DynamoDbPublisher>? logger)
         {
@@ -85,8 +85,7 @@ namespace PgOutput2Json.DynamoDb
             // the messages of a table sync are behind the main stream - they must not move the saved position
             if (!msg.IsTableSync)
             {
-                _lastWal = msg.TxFinalLsn;
-                _lastMessageNo = msg.MessageNo;
+                _lastPosition = StorePosition.Of(msg);
             }
         }
 
@@ -97,22 +96,28 @@ namespace PgOutput2Json.DynamoDb
             // every item first, then the position: it is never ahead of them
             await WriteAllAsync(client, token).ConfigureAwait(false);
 
-            // _lastWal has no value only if nothing has been published since the last confirm (or ever);
-            // it may still need persisting here even with an empty _batch, e.g. a transaction with only
-            // logical decoding messages.
-            // Data exporter messages have no LSN info (0,0) - they must not overwrite the replication position
-            if (_lastWal.HasValue && (_lastWal.Value != 0 || _lastMessageNo != 0))
+            // _lastPosition is empty only if nothing has been published since the start (or only copied rows, which have
+            // no position and must not overwrite it); it may still need saving with an empty batch, e.g. a transaction
+            // with only logical decoding messages
+            if (!_lastPosition.IsEmpty)
             {
-                await client.SaveConfigAsync(ConfigKey.PositionOf(_options.SubscriptionName), DynamoDbExtensions.FormatPosition(_lastWal.Value, _lastMessageNo), token)
+                await client.SaveConfigAsync(ConfigKey.PositionOf(_options.SubscriptionName), _lastPosition.Format(), token)
                     .ConfigureAwait(false);
             }
         }
 
         public override async Task<(ulong, ulong)> GetLastPublishedWalSeqAsync(CancellationToken token)
         {
+            var position = await GetLastPublishedPositionAsync(token).ConfigureAwait(false);
+
+            return (position.TxFinalLsn, position.MessageNo);
+        }
+
+        public override async Task<(uint Epoch, uint Timeline, ulong TxFinalLsn, ulong MessageNo)> GetLastPublishedPositionAsync(CancellationToken token)
+        {
             var client = await EnsureClientAsync(token).ConfigureAwait(false);
 
-            return await client.GetWalEndAsync(_options.SubscriptionName, token).ConfigureAwait(false);
+            return (await client.GetPositionAsync(_options.SubscriptionName, token).ConfigureAwait(false)).ToTuple();
         }
 
         public override ValueTask DisposeAsync()

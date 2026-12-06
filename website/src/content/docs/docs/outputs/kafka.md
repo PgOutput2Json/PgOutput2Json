@@ -61,7 +61,7 @@ Once the service is running, any changes made to the tables listed in `my_public
 
 Messages are confirmed to PostgreSQL in batches, and only after Kafka has acknowledged every message in the batch. If the batch fails, it is not confirmed: the publisher reconnects and PostgreSQL replays the unconfirmed changes.
 
-Delivery is at-least-once: after a failure, the replayed changes are published to Kafka again, and consumers deduplicate on the `w`/`n` fields. Unless you set them yourself, the publisher configures the producer with:
+Delivery is at-least-once: after a failure, the replayed changes are published to Kafka again, and consumers deduplicate on the key (`e`, `tl`, `w`, `n`). Unless you set them yourself, the publisher configures the producer with:
 
 | Setting | Value | Why |
 |---|---|---|
@@ -82,7 +82,7 @@ Things to be aware of:
 When the broker rejects a message, Kafka can still accept the messages sent after it. The batch is not confirmed and is replayed, so the rejected message reaches the topic once the problem is fixed, but **after** messages that follow it in the WAL. For example, if message 2 of 1, 2, 3 is rejected, the partition ends up with 1, 3, 1, 2, 3.
 
 - A consumer that applies changes idempotently is not affected: a row may show an older version for a moment, and the replay brings it up to date.
-- A consumer that keeps a watermark (the highest `(w, n)` pair processed) skips the late message as a duplicate, and loses it.
+- A consumer that keeps a watermark (the highest key `(e, tl, w, n)` processed) skips the late message as a duplicate, and loses it.
 
 To prevent this, set `ProducerConfig.EnableGaplessGuarantee = true`. librdkafka then stops the producer with a fatal error instead of sending anything after a failed message, and the publisher reconnects and replays in order. It is not enabled by default because librdkafka marks the setting as experimental ("subject to change or removal") and logs a warning on start when it is set.
 

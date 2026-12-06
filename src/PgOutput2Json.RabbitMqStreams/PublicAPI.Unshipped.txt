@@ -1,1 +1,2 @@
 #nullable enable
+override PgOutput2Json.RabbitMqStreams.RabbitMqStreamsPublisher.GetLastPublishedPositionAsync(System.Threading.CancellationToken token) -> System.Threading.Tasks.Task<(uint Epoch, uint Timeline, ulong TxFinalLsn, ulong MessageNo)>!

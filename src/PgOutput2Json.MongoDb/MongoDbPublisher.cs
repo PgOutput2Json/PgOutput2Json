@@ -56,8 +56,8 @@ namespace PgOutput2Json.MongoDb
 
             return values;
         }
-        private ulong? _lastWal;
-        private ulong _lastMessageNo;
+        // the whole deduplication key of the last change, saved with the batch
+        private StorePosition _lastPosition;
 
         public MongoDbPublisher(MongoDbPublisherOptions options, ILogger<MongoDbPublisher>? logger)
         {
@@ -90,8 +90,7 @@ namespace PgOutput2Json.MongoDb
             // the messages of a table sync are behind the main stream - they must not move the saved position
             if (!msg.IsTableSync)
             {
-                _lastWal = msg.TxFinalLsn;
-                _lastMessageNo = msg.MessageNo;
+                _lastPosition = StorePosition.Of(msg);
             }
         }
 
@@ -99,21 +98,24 @@ namespace PgOutput2Json.MongoDb
         {
             var db = await EnsureDatabaseAsync(token).ConfigureAwait(false);
 
-            // data exporter messages have no LSN info (0,0) - they must not overwrite the replication position
-            var walEnd = _lastWal.HasValue && (_lastWal.Value != 0 || _lastMessageNo != 0)
-                ? _lastWal
-                : null;
-
-            await db.ConfirmBatchAsync(_options.SubscriptionName, walEnd, _lastMessageNo, _batch, token).ConfigureAwait(false);
+            // copied rows have no position (0, 0) - they must not overwrite the replication position
+            await db.ConfirmBatchAsync(_options.SubscriptionName, _lastPosition.IsEmpty ? null : _lastPosition, _batch, token).ConfigureAwait(false);
 
             _batch.Clear();
         }
 
         public override async Task<(ulong, ulong)> GetLastPublishedWalSeqAsync(CancellationToken token)
         {
+            var position = await GetLastPublishedPositionAsync(token).ConfigureAwait(false);
+
+            return (position.TxFinalLsn, position.MessageNo);
+        }
+
+        public override async Task<(uint Epoch, uint Timeline, ulong TxFinalLsn, ulong MessageNo)> GetLastPublishedPositionAsync(CancellationToken token)
+        {
             var db = await EnsureDatabaseAsync(token).ConfigureAwait(false);
 
-            return await db.GetWalEndAsync(_options.SubscriptionName, token).ConfigureAwait(false);
+            return (await db.GetPositionAsync(_options.SubscriptionName, token).ConfigureAwait(false)).ToTuple();
         }
 
         public override ValueTask DisposeAsync()
@@ -202,7 +204,7 @@ namespace PgOutput2Json.MongoDb
 
             // A large value the update did not change is in the old document, if there is one. Else (a replay) the
             // document under the new key keeps its own. Which one it is, is read after writing the rows before it.
-            await db.ConfirmBatchAsync(_options.SubscriptionName, null, 0, _batch, token).ConfigureAwait(false);
+            await db.ConfirmBatchAsync(_options.SubscriptionName, null, _batch, token).ConfigureAwait(false);
             _batch.Clear();
 
             var oldExists = await db.GetCollection<BsonDocument>(CollectionName())

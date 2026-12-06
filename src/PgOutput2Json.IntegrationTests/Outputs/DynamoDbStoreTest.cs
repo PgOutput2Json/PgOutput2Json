@@ -71,14 +71,16 @@ namespace PgOutput2Json.IntegrationTests.Outputs
                 await PutAsync("MessageNo", "5");
 
                 Assert.AreEqual((200UL, 5UL), await publisher.GetLastPublishedWalSeqAsync(default));
+                Assert.AreEqual((0U, 0U, 200UL, 5UL), await publisher.GetLastPublishedPositionAsync(default));
 
-                await publisher.PublishAsync(StoreMessage.Create(300, 1), default);
+                // the whole key is saved from now on
+                await publisher.PublishAsync(StoreMessage.Create(300, 1, epoch: 2, timeline: 3), default);
                 await publisher.ConfirmAsync(default);
             }
 
             var position = await client.GetItemAsync("__pg2j_config", new() { ["ConfigKey"] = new AttributeValue { S = "Position:dyn_pos_orders" } }, true);
 
-            Assert.AreEqual("300/1", position.Item["Value"].S);
+            Assert.AreEqual("2/3/300/1", position.Item["Value"].S);
 
             foreach (var oldKey in new[] { "Position", "WalEnd", "MessageNo" })
             {
@@ -90,6 +92,7 @@ namespace PgOutput2Json.IntegrationTests.Outputs
             await using (var publisher = new global::PgOutput2Json.DynamoDb.DynamoDbPublisher(options, null))
             {
                 Assert.AreEqual((300UL, 1UL), await publisher.GetLastPublishedWalSeqAsync(default));
+                Assert.AreEqual((2U, 3U, 300UL, 1UL), await publisher.GetLastPublishedPositionAsync(default));
             }
 
             // another subscription into the same store starts from nothing

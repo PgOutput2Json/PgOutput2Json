@@ -192,10 +192,13 @@ namespace PgOutput2Json.IntegrationTests.Outputs
             await Db.CreateSlotAsync($"{name}_slot");
             await Db.CreateSlotAsync($"{name}_replay_slot");
 
+            using var logs = new CollectingLoggerFactory();
+
             PgOutput2JsonBuilder CreateBuilder(string slotName) => PgOutput2JsonBuilder.Create()
                 .WithPgConnectionString(Containers.PgConnectionString)
                 .WithPgPublications($"{name}_pub")
                 .WithPgReplicationSlot(slotName)
+                .WithLoggerFactory(logs)
                 .UseRabbitMqStreams(options =>
                 {
                     options.StreamName = name;
@@ -226,6 +229,12 @@ namespace PgOutput2Json.IntegrationTests.Outputs
                 {
                     await Wait.UntilAsync(() => ids.Contains(lastId), $"{lastId} in the stream", 60);
                 }
+                catch (System.TimeoutException e)
+                {
+                    var stats = await system.StreamStats(name);
+
+                    throw new System.TimeoutException($"{e.Message}; read {ids.Count}, the last {ids.LastOrDefault()}; the stream from {stats.FirstOffset()} to chunk {stats.CommittedChunkId()}{System.Environment.NewLine}{logs}", e);
+                }
                 finally
                 {
                     await consumer.Close();
@@ -241,7 +250,20 @@ namespace PgOutput2Json.IntegrationTests.Outputs
                     // one transaction each, so that the messages go in many chunks
                     for (var i = 1; i <= 500; i++) await Db.ExecuteAsync($"INSERT INTO {name} VALUES ({i}, 'a')");
 
-                    await IdsUntilAsync(500);
+                    // the slot moves once the stream confirmed them all. Reading the stream instead would race with
+                    // retention, which removes the segments under a reader that is behind while the listener writes
+                    var afterInserts = await Db.ScalarAsync<NpgsqlTypes.NpgsqlLogSequenceNumber>("SELECT pg_current_wal_insert_lsn()");
+
+                    try
+                    {
+                        await Wait.UntilAsync(
+                            async () => await Db.ScalarAsync<NpgsqlTypes.NpgsqlLogSequenceNumber>($"SELECT confirmed_flush_lsn FROM pg_replication_slots WHERE slot_name = '{name}_slot'") >= afterInserts,
+                            "the slot to move", 60);
+                    }
+                    catch (System.TimeoutException e)
+                    {
+                        throw new System.TimeoutException($"{e.Message}{System.Environment.NewLine}{logs}", e);
+                    }
                 }
 
                 var stats = await system.StreamStats(name);

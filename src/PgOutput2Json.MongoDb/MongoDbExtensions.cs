@@ -15,11 +15,11 @@ namespace PgOutput2Json.MongoDb
     {
         private const string ToastValue = "__TOAST__";
 
-        public static async Task<(ulong, ulong)> GetWalEndAsync(this IMongoDatabase db, string subscriptionName, CancellationToken token)
+        public static async Task<StorePosition> GetPositionAsync(this IMongoDatabase db, string subscriptionName, CancellationToken token)
         {
             var position = await db.GetConfigAsync(ConfigKey.PositionOf(subscriptionName), token).ConfigureAwait(false);
 
-            if (position != null) return ParsePosition(position);
+            if (position != null) return StorePosition.Parse(position);
 
             // before version 2.2 the store had one position: the first subscription takes it. The old keys are removed first,
             // so that no other subscription takes it too; a stop in between only loses it, and the changes are written again
@@ -27,30 +27,17 @@ namespace PgOutput2Json.MongoDb
             var walEndValue = await db.GetConfigAsync(ConfigKey.WalEnd, token).ConfigureAwait(false);
             var messageNoValue = await db.GetConfigAsync(ConfigKey.MessageNo, token).ConfigureAwait(false);
 
-            if (oldPosition == null && walEndValue == null && messageNoValue == null) return (0, 0);
+            if (oldPosition == null && walEndValue == null && messageNoValue == null) return default;
 
             var walEnd = oldPosition != null
-                ? ParsePosition(oldPosition)
-                : (walEndValue != null ? ulong.Parse(walEndValue, CultureInfo.InvariantCulture) : 0,
-                   messageNoValue != null ? ulong.Parse(messageNoValue, CultureInfo.InvariantCulture) : 0);
+                ? StorePosition.Parse(oldPosition)
+                : new StorePosition(0, 0, walEndValue != null ? ulong.Parse(walEndValue, CultureInfo.InvariantCulture) : 0,
+                                    messageNoValue != null ? ulong.Parse(messageNoValue, CultureInfo.InvariantCulture) : 0);
 
             await db.DeleteConfigAsync([ConfigKey.Position, ConfigKey.WalEnd, ConfigKey.MessageNo], token).ConfigureAwait(false);
-            await db.SaveConfigAsync(ConfigKey.PositionOf(subscriptionName), FormatPosition(walEnd.Item1, walEnd.Item2), token).ConfigureAwait(false);
+            await db.SaveConfigAsync(ConfigKey.PositionOf(subscriptionName), walEnd.Format(), token).ConfigureAwait(false);
 
             return walEnd;
-        }
-
-        internal static string FormatPosition(ulong walEnd, ulong messageNo)
-        {
-            return string.Create(CultureInfo.InvariantCulture, $"{walEnd}/{messageNo}");
-        }
-
-        internal static (ulong, ulong) ParsePosition(string position)
-        {
-            var slash = position.IndexOf('/');
-
-            return (ulong.Parse(position.AsSpan(0, slash), CultureInfo.InvariantCulture),
-                    ulong.Parse(position.AsSpan(slash + 1), CultureInfo.InvariantCulture));
         }
 
         public static async Task SetSchemaAsync(this IMongoDatabase db, string tableName, IReadOnlyList<ColumnInfo> cols, CancellationToken token)
@@ -127,9 +114,9 @@ namespace PgOutput2Json.MongoDb
             }
         }
 
-        public static async Task ConfirmBatchAsync(this IMongoDatabase db, string subscriptionName, ulong? walEnd, ulong messageNo, List<BulkWriteModel> batch, CancellationToken token)
+        public static async Task ConfirmBatchAsync(this IMongoDatabase db, string subscriptionName, StorePosition? position, List<BulkWriteModel> batch, CancellationToken token)
         {
-            if (walEnd.HasValue)
+            if (position.HasValue)
             {
                 var configNamespace = $"{db.DatabaseNamespace.DatabaseName}.__pg2j_config";
 
@@ -137,7 +124,7 @@ namespace PgOutput2Json.MongoDb
                 batch.Add(new BulkWriteReplaceOneModel<Config>(
                     configNamespace,
                     Builders<Config>.Filter.Eq(cfg => cfg.Id, ConfigKey.PositionOf(subscriptionName)),
-                    new Config { Id = ConfigKey.PositionOf(subscriptionName), Value = FormatPosition(walEnd.Value, messageNo) },
+                    new Config { Id = ConfigKey.PositionOf(subscriptionName), Value = position.Value.Format() },
                     isUpsert: true
                 ));
             }
