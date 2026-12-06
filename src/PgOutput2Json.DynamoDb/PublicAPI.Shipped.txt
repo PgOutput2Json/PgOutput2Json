@@ -30,6 +30,7 @@ PgOutput2Json.DynamoDb.DynamoDbPublisherOptions.TableBillingModes.set -> void
 PgOutput2Json.PgOutput2JsonBuilderExtensions
 override PgOutput2Json.DynamoDb.DynamoDbPublisher.ConfirmAsync(System.Threading.CancellationToken token) -> System.Threading.Tasks.Task!
 override PgOutput2Json.DynamoDb.DynamoDbPublisher.DisposeAsync() -> System.Threading.Tasks.ValueTask
+override PgOutput2Json.DynamoDb.DynamoDbPublisher.GetLastPublishedPositionAsync(System.Threading.CancellationToken token) -> System.Threading.Tasks.Task<(uint Epoch, uint Timeline, ulong TxFinalLsn, ulong MessageNo)>!
 override PgOutput2Json.DynamoDb.DynamoDbPublisher.GetLastPublishedWalSeqAsync(System.Threading.CancellationToken token) -> System.Threading.Tasks.Task<(ulong, ulong)>!
 override PgOutput2Json.DynamoDb.DynamoDbPublisher.PublishAsync(PgOutput2Json.JsonMessage! msg, System.Threading.CancellationToken token) -> System.Threading.Tasks.Task!
 static PgOutput2Json.DynamoDb.DynamoDbPublisher.CreateTableIfNotExistsAsync(Amazon.DynamoDBv2.AmazonDynamoDBClient! client, string! tableName, string! dynamoTableName, System.Collections.Generic.IReadOnlyList<PgOutput2Json.DynamoDb.ColumnInfo>! columns, PgOutput2Json.DynamoDb.DynamoDbPublisherOptions! options, System.Threading.CancellationToken token) -> System.Threading.Tasks.Task!

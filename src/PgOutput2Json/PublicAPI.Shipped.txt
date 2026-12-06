@@ -3,15 +3,18 @@ PgOutput2Json.ChangeRow
 PgOutput2Json.ChangeRow.ChangeRow() -> void
 PgOutput2Json.ChangeRow.ChangeType.get -> PgOutput2Json.RowChangeType
 PgOutput2Json.ChangeRow.CommitTimestamp.get -> System.DateTime
+PgOutput2Json.ChangeRow.Epoch.get -> uint
 PgOutput2Json.ChangeRow.IsTableSync.get -> bool
 PgOutput2Json.ChangeRow.MessageNo.get -> ulong
 PgOutput2Json.ChangeRow.NewValues.get -> System.Collections.Generic.IReadOnlyList<PgOutput2Json.RowValue>?
 PgOutput2Json.ChangeRow.OldValues.get -> System.Collections.Generic.IReadOnlyList<PgOutput2Json.RowValue>?
 PgOutput2Json.ChangeRow.ServerClock.get -> System.DateTime
 PgOutput2Json.ChangeRow.Table.get -> PgOutput2Json.RowTable!
+PgOutput2Json.ChangeRow.Timeline.get -> uint
 PgOutput2Json.ChangeRow.TxFinalLsn.get -> ulong
 PgOutput2Json.IMessagePublisher
 PgOutput2Json.IMessagePublisher.ConfirmAsync(System.Threading.CancellationToken token) -> System.Threading.Tasks.Task!
+PgOutput2Json.IMessagePublisher.GetLastPublishedPositionAsync(System.Threading.CancellationToken token) -> System.Threading.Tasks.Task<(uint Epoch, uint Timeline, ulong TxFinalLsn, ulong MessageNo)>!
 PgOutput2Json.IMessagePublisher.GetLastPublishedWalSeqAsync(System.Threading.CancellationToken token) -> System.Threading.Tasks.Task<(ulong, ulong)>!
 PgOutput2Json.IMessagePublisher.PublishAsync(PgOutput2Json.JsonMessage! jsonMessage, System.Threading.CancellationToken token) -> System.Threading.Tasks.Task!
 PgOutput2Json.IMessagePublisherFactory
@@ -25,6 +28,7 @@ PgOutput2Json.IRowPublisher
 PgOutput2Json.IRowPublisher.PublishRowAsync(PgOutput2Json.ChangeRow! row, System.Threading.CancellationToken token) -> System.Threading.Tasks.Task!
 PgOutput2Json.JsonMessage
 PgOutput2Json.JsonMessage.Clear() -> void
+PgOutput2Json.JsonMessage.Epoch.get -> uint
 PgOutput2Json.JsonMessage.IsTableSync.get -> bool
 PgOutput2Json.JsonMessage.Json.get -> System.Text.StringBuilder!
 PgOutput2Json.JsonMessage.JsonMessage() -> void
@@ -34,6 +38,7 @@ PgOutput2Json.JsonMessage.PartitionKolValue.get -> System.Text.StringBuilder!
 PgOutput2Json.JsonMessage.RelationName.get -> string!
 PgOutput2Json.JsonMessage.SchemaName.get -> string!
 PgOutput2Json.JsonMessage.TableName.get -> string!
+PgOutput2Json.JsonMessage.Timeline.get -> uint
 PgOutput2Json.JsonMessage.TxFinalLsn.get -> ulong
 PgOutput2Json.JsonOptions
 PgOutput2Json.JsonOptions.JsonOptions() -> void
@@ -144,6 +149,7 @@ PgOutput2Json.PgOutput2JsonBuilder
 PgOutput2Json.PgOutput2JsonBuilder.Build() -> PgOutput2Json.IPgOutput2Json!
 PgOutput2Json.PgOutput2JsonBuilder.PgOutput2JsonBuilder() -> void
 PgOutput2Json.PgOutput2JsonBuilder.WithBatchSize(int batchSize) -> PgOutput2Json.PgOutput2JsonBuilder!
+PgOutput2Json.PgOutput2JsonBuilder.WithConfirmOnTransactionBoundary(bool confirm = true) -> PgOutput2Json.PgOutput2JsonBuilder!
 PgOutput2Json.PgOutput2JsonBuilder.WithIdleWalMessageInterval(System.TimeSpan interval) -> PgOutput2Json.PgOutput2JsonBuilder!
 PgOutput2Json.PgOutput2JsonBuilder.WithInitialDataCopy(bool copyData = false, int maxParallelJobs = 2) -> PgOutput2Json.PgOutput2JsonBuilder!
 PgOutput2Json.PgOutput2JsonBuilder.WithInitialDataCopy(bool copyData, int maxParallelJobs, int workersPerTable) -> PgOutput2Json.PgOutput2JsonBuilder!
@@ -158,9 +164,11 @@ PgOutput2Json.PgOutput2JsonBuilder.WithPgDataSource(System.Action<Npgsql.NpgsqlD
 PgOutput2Json.PgOutput2JsonBuilder.WithPgPublications(params string![]! publicationNames) -> PgOutput2Json.PgOutput2JsonBuilder!
 PgOutput2Json.PgOutput2JsonBuilder.WithPgReplicationSlot(string! replicationSlotName, bool useTemporarySlot = false) -> PgOutput2Json.PgOutput2JsonBuilder!
 PgOutput2Json.PgOutput2JsonBuilder.WithReconnectDelay(System.TimeSpan delay) -> PgOutput2Json.PgOutput2JsonBuilder!
+PgOutput2Json.PgOutput2JsonBuilder.WithSkipReplicatedChanges(bool skip = true) -> PgOutput2Json.PgOutput2JsonBuilder!
 PgOutput2Json.ReplicationListenerOptions
 PgOutput2Json.ReplicationListenerOptions.BatchSize.get -> int
 PgOutput2Json.ReplicationListenerOptions.BatchWaitTime.get -> System.TimeSpan
+PgOutput2Json.ReplicationListenerOptions.ConfirmOnTransactionBoundary.get -> bool
 PgOutput2Json.ReplicationListenerOptions.ConnectionString.get -> string!
 PgOutput2Json.ReplicationListenerOptions.CopyData.get -> bool
 PgOutput2Json.ReplicationListenerOptions.CopyWorkersPerTable.get -> int
@@ -173,10 +181,13 @@ PgOutput2Json.ReplicationListenerOptions.PublicationNames.get -> string![]!
 PgOutput2Json.ReplicationListenerOptions.ReconnectDelay.get -> System.TimeSpan
 PgOutput2Json.ReplicationListenerOptions.ReplicationListenerOptions() -> void
 PgOutput2Json.ReplicationListenerOptions.ReplicationSlotName.get -> string!
+PgOutput2Json.ReplicationListenerOptions.SkipReplicatedChanges.get -> bool
 PgOutput2Json.ReplicationListenerOptions.UseTemporarySlot.get -> bool
 PgOutput2Json.ReplicationMessage
 PgOutput2Json.ReplicationMessage.CommitTimeStamp.get -> System.DateTime
 PgOutput2Json.ReplicationMessage.CommitTimeStamp.set -> void
+PgOutput2Json.ReplicationMessage.Epoch.get -> uint
+PgOutput2Json.ReplicationMessage.Epoch.set -> void
 PgOutput2Json.ReplicationMessage.HasRelationChanged.get -> bool
 PgOutput2Json.ReplicationMessage.HasRelationChanged.set -> void
 PgOutput2Json.ReplicationMessage.Message.get -> Npgsql.Replication.PgOutput.Messages.PgOutputReplicationMessage?
@@ -186,6 +197,8 @@ PgOutput2Json.ReplicationMessage.MessageNo.set -> void
 PgOutput2Json.ReplicationMessage.ReplicationMessage() -> void
 PgOutput2Json.ReplicationMessage.TableName.get -> string!
 PgOutput2Json.ReplicationMessage.TableName.set -> void
+PgOutput2Json.ReplicationMessage.Timeline.get -> uint
+PgOutput2Json.ReplicationMessage.Timeline.set -> void
 PgOutput2Json.ReplicationMessage.TransactionFinalLsn.get -> ulong
 PgOutput2Json.ReplicationMessage.TransactionFinalLsn.set -> void
 PgOutput2Json.RowChangeType
@@ -263,5 +276,6 @@ static PgOutput2Json.PgOutput2JsonBuilder.Create() -> PgOutput2Json.PgOutput2Jso
 static PgOutput2Json.RowValue.FromText(string! text) -> PgOutput2Json.RowValue
 static PgOutput2Json.RowValue.Null.get -> PgOutput2Json.RowValue
 static PgOutput2Json.RowValue.Unchanged.get -> PgOutput2Json.RowValue
+virtual PgOutput2Json.MessagePublisher.GetLastPublishedPositionAsync(System.Threading.CancellationToken token) -> System.Threading.Tasks.Task<(uint Epoch, uint Timeline, ulong TxFinalLsn, ulong MessageNo)>!
 virtual PgOutput2Json.MessagePublisher.GetLastPublishedWalSeqAsync(System.Threading.CancellationToken token) -> System.Threading.Tasks.Task<(ulong, ulong)>!
 virtual PgOutput2Json.SimpleMessageHandler.Invoke(string! json, string! tableName, string! keyColumnValue, string! partitionKey) -> System.Threading.Tasks.Task<bool>!

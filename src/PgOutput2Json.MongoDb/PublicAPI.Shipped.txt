@@ -32,6 +32,7 @@ PgOutput2Json.MongoDb.MongoDbPublisherOptions.TimestampTimeZone.set -> void
 PgOutput2Json.PgOutput2JsonBuilderExtensions
 override PgOutput2Json.MongoDb.MongoDbPublisher.ConfirmAsync(System.Threading.CancellationToken token) -> System.Threading.Tasks.Task!
 override PgOutput2Json.MongoDb.MongoDbPublisher.DisposeAsync() -> System.Threading.Tasks.ValueTask
+override PgOutput2Json.MongoDb.MongoDbPublisher.GetLastPublishedPositionAsync(System.Threading.CancellationToken token) -> System.Threading.Tasks.Task<(uint Epoch, uint Timeline, ulong TxFinalLsn, ulong MessageNo)>!
 override PgOutput2Json.MongoDb.MongoDbPublisher.GetLastPublishedWalSeqAsync(System.Threading.CancellationToken token) -> System.Threading.Tasks.Task<(ulong, ulong)>!
 override PgOutput2Json.MongoDb.MongoDbPublisher.PublishAsync(PgOutput2Json.JsonMessage! msg, System.Threading.CancellationToken token) -> System.Threading.Tasks.Task!
 static PgOutput2Json.PgOutput2JsonBuilderExtensions.UseMongoDb(this PgOutput2Json.PgOutput2JsonBuilder! builder, System.Action<PgOutput2Json.MongoDb.MongoDbPublisherOptions!>? configureAction = null) -> PgOutput2Json.PgOutput2JsonBuilder!

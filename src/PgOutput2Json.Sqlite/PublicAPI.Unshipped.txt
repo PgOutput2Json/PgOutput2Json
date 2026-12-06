@@ -1,2 +1,1 @@
 #nullable enable
-override PgOutput2Json.Sqlite.SqlitePublisher.GetLastPublishedPositionAsync(System.Threading.CancellationToken token) -> System.Threading.Tasks.Task<(uint Epoch, uint Timeline, ulong TxFinalLsn, ulong MessageNo)>!
