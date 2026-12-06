@@ -4,7 +4,9 @@ PgOutput2Json.ChangeRow.Timeline.get -> uint
 PgOutput2Json.IMessagePublisher.GetLastPublishedPositionAsync(System.Threading.CancellationToken token) -> System.Threading.Tasks.Task<(uint Epoch, uint Timeline, ulong TxFinalLsn, ulong MessageNo)>!
 PgOutput2Json.JsonMessage.Epoch.get -> uint
 PgOutput2Json.JsonMessage.Timeline.get -> uint
+PgOutput2Json.PgOutput2JsonBuilder.WithConfirmOnTransactionBoundary(bool confirm = true) -> PgOutput2Json.PgOutput2JsonBuilder!
 PgOutput2Json.PgOutput2JsonBuilder.WithSkipReplicatedChanges(bool skip = true) -> PgOutput2Json.PgOutput2JsonBuilder!
+PgOutput2Json.ReplicationListenerOptions.ConfirmOnTransactionBoundary.get -> bool
 PgOutput2Json.ReplicationListenerOptions.SkipReplicatedChanges.get -> bool
 PgOutput2Json.ReplicationMessage.Epoch.get -> uint
 PgOutput2Json.ReplicationMessage.Epoch.set -> void

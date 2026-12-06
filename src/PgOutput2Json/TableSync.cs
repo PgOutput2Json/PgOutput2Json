@@ -583,13 +583,27 @@ namespace PgOutput2Json
 
                                     if (++unconfirmed >= _options.BatchSize)
                                     {
-                                        await ConfirmAsync().ConfigureAwait(false);
+                                        // with ConfirmOnTransactionBoundary, at the commit
+                                        if (_options.ConfirmOnTransactionBoundary)
+                                        {
+                                            ReplicationListener.WarnOfLargeBatch(_logger, unconfirmed, _options.BatchSize);
+                                        }
+                                        else
+                                        {
+                                            await ConfirmAsync().ConfigureAwait(false);
+                                        }
                                     }
                                 }
                                 continue;
 
                             default:
                                 continue;
+                        }
+
+                        // between transactions: a full batch that waited for the commit
+                        if (unconfirmed >= _options.BatchSize)
+                        {
+                            await ConfirmAsync().ConfigureAwait(false);
                         }
 
                         if (await IsDoneAsync().ConfigureAwait(false))

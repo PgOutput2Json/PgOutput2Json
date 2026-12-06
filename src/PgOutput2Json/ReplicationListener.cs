@@ -29,6 +29,9 @@ namespace PgOutput2Json
             public int UnconfirmedCount { get; set; }
             public NpgsqlLogSequenceNumber LastWalEnd { get; set; }
 
+            // between a Begin and its Commit: with ConfirmOnTransactionBoundary nothing is confirmed then
+            public bool InTransaction { get; set; }
+
             public Timer? IdleConfirmTimer { get; set; }
             public Timer? IdleWalMessageTimer { get; set; }
 
@@ -230,6 +233,7 @@ namespace PgOutput2Json
                                 replicationMessage.Timeline = lineage.GetTimeline(replicationMessage.TransactionFinalLsn);
                                 replicationMessage.MessageNo = 0UL;
                                 isReplicated = false;
+                                state.InTransaction = true;
                                 continue;
                             }
 
@@ -242,6 +246,7 @@ namespace PgOutput2Json
                             if (message is CommitMessage commitMsg)
                             {
                                 isReplicated = false;
+                                state.InTransaction = false;
 
                                 // DO NOT REMOVE THIS
                                 // This is checked multiple times, we must confirm this WalEnd too,
@@ -249,6 +254,15 @@ namespace PgOutput2Json
                                 state.LastWalEnd = message.WalEnd;
 
                                 await AtBoundaryAsync((ulong)commitMsg.TransactionEndLsn).ConfigureAwait(false);
+
+                                // a full batch that waited for the end of its transaction
+                                if (_options.ConfirmOnTransactionBoundary && state.UnconfirmedCount >= _options.BatchSize)
+                                {
+                                    state.IdleConfirmTimer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+
+                                    await ConfirmAsync(state).ConfigureAwait(false);
+                                }
+
                                 continue;
                             }
 
@@ -354,6 +368,13 @@ namespace PgOutput2Json
 
                             if (++state.UnconfirmedCount < _options.BatchSize)
                             {
+                                continue;
+                            }
+
+                            // the batch is confirmed at the commit of this transaction
+                            if (_options.ConfirmOnTransactionBoundary && state.InTransaction)
+                            {
+                                WarnOfLargeBatch(_logger, state.UnconfirmedCount, _options.BatchSize);
                                 continue;
                             }
 
@@ -468,6 +489,18 @@ namespace PgOutput2Json
             }
         }
 
+        /// <summary>
+        /// A batch that waits for the commit of a large transaction holds all of it at the publisher: told once, at ten
+        /// times the batch size.
+        /// </summary>
+        internal static void WarnOfLargeBatch(ILogger? logger, int unconfirmedCount, int batchSize)
+        {
+            if (unconfirmedCount == batchSize * 10)
+            {
+                logger.SafeLogWarn("A batch of {Count} messages waits for the end of a transaction (ConfirmOnTransactionBoundary): the output holds all of them until it is confirmed", unconfirmedCount);
+            }
+        }
+
         private static async Task ConfirmAsync(ConnectionState cs)
         {
             if (cs.UnconfirmedCount > 0 && cs.MessagePublisher != null)
@@ -500,8 +533,9 @@ namespace PgOutput2Json
 
                 using (await _lock.LockAsync(cs.CancellationToken).ConfigureAwait(false))
                 {
-                    // check for disposal inside the lock
-                    if (!cs.IsDisposed && cs.Connection != null && cs.MessagePublisher != null)
+                    // check for disposal inside the lock. In a transaction the confirm waits: the Commit sets the timer again
+                    if (!cs.IsDisposed && cs.Connection != null && cs.MessagePublisher != null
+                        && !(_options.ConfirmOnTransactionBoundary && cs.InTransaction))
                     {
                         await ConfirmAsync(cs).ConfigureAwait(false);
                         _logger.SafeLogDebug("Idle Confirmed PostgreSQL");

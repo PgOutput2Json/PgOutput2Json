@@ -75,5 +75,13 @@ namespace PgOutput2Json
         /// those changes. Default is false.
         /// </summary>
         public bool SkipReplicatedChanges { get; internal set; }
+
+        /// <summary>
+        /// Confirms a batch to the publisher only between transactions, so that every batch has whole transactions:
+        /// a batch that reaches <see cref="BatchSize"/> in a transaction waits for its commit, and so does the confirm
+        /// after <see cref="BatchWaitTime"/>. A batch is then as large as its largest transaction needs. The messages of a
+        /// transaction have the same "w". Default is false: a batch is confirmed when it is full, also in a transaction.
+        /// </summary>
+        public bool ConfirmOnTransactionBoundary { get; internal set; }
     }
 }
