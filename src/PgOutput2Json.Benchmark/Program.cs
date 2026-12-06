@@ -296,7 +296,7 @@ try
 
             builder.UseRabbitMqStreams(o =>
             {
-                o.StreamName = BenchmarkStream;
+                o.StreamName = BenchmarkRabbitMqStream;
                 o.StreamSystemConfig = RabbitMqConfig();
 
                 if (options.RabbitMqBufferSize != null) o.MessageBufferSize = options.RabbitMqBufferSize.Value;
@@ -495,9 +495,9 @@ static async Task RecreateStreamAsync(StreamSystemConfig config)
 
             try
             {
-                if (await system.StreamExists(BenchmarkStream)) await system.DeleteStream(BenchmarkStream);
+                if (await system.StreamExists(BenchmarkRabbitMqStream)) await system.DeleteStream(BenchmarkRabbitMqStream);
 
-                await system.CreateStream(new StreamSpec(BenchmarkStream));
+                await system.CreateStream(new StreamSpec(BenchmarkRabbitMqStream));
                 return;
             }
             finally
@@ -610,6 +610,10 @@ static async Task<string> ServerVersionAsync(string connectionString)
 internal sealed partial class Program
 {
     private const string BenchmarkStream = "pg2j_bench";
+
+    // not the name of the queue of the RabbitMQ output: a stream cannot be created over a classic queue (PreconditionFailed),
+    // and StreamExists does not see the queue, so the stream would not be created after that output ran
+    private const string BenchmarkRabbitMqStream = "pg2j_bench_stream";
 }
 
 internal sealed record Result(string Scenario, string Output, TimeSpan Elapsed, TimeSpan Cpu, long AllocatedBytes, int Gc0, int Gc1, int Gc2);
