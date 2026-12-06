@@ -53,6 +53,16 @@ namespace PgOutput2Json.RabbitMq
 
             var basicProperties = new BasicProperties { Type = tableName, Persistent = persistent };
 
+            // A batch larger than the batch size (a large transaction with ConfirmOnTransactionBoundary) waits for the
+            // broker to confirm the oldest message: the messages are not held for the whole batch, and they are sent one
+            // after the other. The client's own limiter would delay a message instead, and a later one could pass it.
+            if (_pendingTasks.Count - _confirmedCount >= _batchSize)
+            {
+                var oldest = _pendingTasks[_confirmedCount++];
+
+                await oldest.ConfigureAwait(false);
+            }
+
             var task = channel.BasicPublishAsync(_options.ExchangeName, routingKey, false, basicProperties, body, token);
 
             _pendingTasks.Add(task);
@@ -77,17 +87,21 @@ namespace PgOutput2Json.RabbitMq
 
         public override async Task ConfirmAsync(CancellationToken token)
         {
-            foreach (var pt in _pendingTasks)
+            for (var i = _confirmedCount; i < _pendingTasks.Count; i++)
             {
-                await pt.ConfigureAwait(false);
+                var task = _pendingTasks[i];
+
+                await task.ConfigureAwait(false);
             }
 
             _pendingTasks.Clear();
+            _confirmedCount = 0;
         }
 
         public override async ValueTask DisposeAsync()
         {
             _pendingTasks.Clear();
+            _confirmedCount = 0;
 
             await _channel.TryDisposeAsync(_logger)
                 .ConfigureAwait(false);
@@ -125,10 +139,12 @@ namespace PgOutput2Json.RabbitMq
 
             _logger.SafeLogInfo("Connected to RabbitMQ");
 
+            // No rate limiter: the client's ThrottlingRateLimiter counts the messages not sent yet (not the unconfirmed
+            // ones, as its name says) and delays a message once it has half of them, so a later message, delayed less,
+            // could be sent first. PublishAsync limits the unconfirmed messages itself.
             _channel = await _connection.CreateChannelAsync(new CreateChannelOptions(
                 publisherConfirmationsEnabled: true,
-                publisherConfirmationTrackingEnabled: true,
-                outstandingPublisherConfirmationsRateLimiter: new ThrottlingRateLimiter(_batchSize * 2)
+                publisherConfirmationTrackingEnabled: true
             ), token)
                 .ConfigureAwait(false);
 
@@ -167,6 +183,9 @@ namespace PgOutput2Json.RabbitMq
         private readonly ILogger<RabbitMqPublisher>? _logger;
 
         private readonly List<ValueTask> _pendingTasks = new List<ValueTask>();
+
+        // the tasks at the start of _pendingTasks already awaited
+        private int _confirmedCount;
 
         private string _tableName = "";
         private string _routingKey = "";
