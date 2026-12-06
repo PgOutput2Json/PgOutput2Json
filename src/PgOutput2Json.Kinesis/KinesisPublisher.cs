@@ -21,6 +21,9 @@ namespace PgOutput2Json.Kinesis
 
         private readonly List<PutRecordsRequestEntry> _buffer = [];
 
+        // what the records in the buffer count against the limit of a request
+        private long _bufferBytes;
+
         public KinesisPublisher(KinesisPublisherOptions options, ILogger<KinesisPublisher>? logger)
         {
             _options = options;
@@ -32,7 +35,7 @@ namespace PgOutput2Json.Kinesis
             return _kinesisClient ??= new AmazonKinesisClient(_options.KinesisConfig);
         }
 
-        public Task PublishAsync(JsonMessage msg, CancellationToken token)
+        public async Task PublishAsync(JsonMessage msg, CancellationToken token)
         {
             var partitionKey = string.Join("", msg.TableName, msg.KeyKolValue.ToString());
 
@@ -43,15 +46,25 @@ namespace PgOutput2Json.Kinesis
             };
 
             _buffer.Add(entry);
+            _bufferBytes += RecordSize(entry);
 
-            return Task.CompletedTask;
+            // a batch larger than one request (a large transaction with ConfirmOnTransactionBoundary) is not held
+            // whole: a full request is sent at once, still one after the other, so the records stay in order
+            if (_buffer.Count >= MaxRecordsPerRequest || _bufferBytes >= MaxBytesPerRequest)
+            {
+                await SendAsync(token).ConfigureAwait(false);
+            }
         }
+
+        private static long RecordSize(PutRecordsRequestEntry entry) => entry.Data.Length + Encoding.UTF8.GetByteCount(entry.PartitionKey);
 
         // the limits of one PutRecords request
         internal const int MaxRecordsPerRequest = 500;
         internal const int MaxBytesPerRequest = 5 * 1024 * 1024;
 
-        public async Task ConfirmAsync(CancellationToken token)
+        public Task ConfirmAsync(CancellationToken token) => SendAsync(token);
+
+        private async Task SendAsync(CancellationToken token)
         {
             if (_buffer.Count == 0)
                 return;
@@ -69,7 +82,7 @@ namespace PgOutput2Json.Kinesis
                 while (start + count < _buffer.Count && count < MaxRecordsPerRequest)
                 {
                     var entry = _buffer[start + count];
-                    var size = entry.Data.Length + Encoding.UTF8.GetByteCount(entry.PartitionKey);
+                    var size = RecordSize(entry);
 
                     // a record larger than the limit goes alone, and Kinesis rejects it
                     if (count > 0 && bytes + size > MaxBytesPerRequest) break;
@@ -97,6 +110,7 @@ namespace PgOutput2Json.Kinesis
             }
 
             _buffer.Clear();
+            _bufferBytes = 0;
         }
 
         public ValueTask DisposeAsync()

@@ -20,7 +20,11 @@ namespace PgOutput2Json.MongoDb
 
         public IMessagePublisher CreateMessagePublisher(ReplicationListenerOptions listenerOptions, string slotName, ILoggerFactory? loggerFactory)
         {
-            return new MongoDbPublisher(_options, loggerFactory?.CreateLogger<MongoDbPublisher>()) { Names = _names };
+            return new MongoDbPublisher(_options, loggerFactory?.CreateLogger<MongoDbPublisher>())
+            {
+                Names = _names,
+                MaxBufferedRows = listenerOptions.BatchSize,
+            };
         }
     }
 }

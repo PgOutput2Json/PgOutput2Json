@@ -191,6 +191,7 @@ namespace PgOutput2Json.IntegrationTests
             ("eh_route_table", 4),
             ("eh_route_pk", 4),
             ("of_eventhub", 1),
+            ("eh_cap", 1),
         ];
 
         /// <summary>
