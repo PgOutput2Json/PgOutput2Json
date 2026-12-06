@@ -1,48 +1,46 @@
 # PgOutput2Json
 
-**PgOutput2Json** is a .NET library that uses **PostgreSQL logical replication** to stream **JSON-encoded change events** from your database to a .NET application or a message broker like **RabbitMQ**, **Kafka**, or **Redis**.
+**PgOutput2Json** is a .NET library that reads PostgreSQL's logical replication stream and turns every insert, update and delete into a JSON message, for your own .NET code or for one of its outputs: Kafka, RabbitMQ, Redis, ClickHouse and others.
 
-📖 **Documentation:** [pg2json.com](https://pg2json.com/)
+Documentation: [pg2json.com](https://pg2json.com/)
 
-## 🚀 Use Cases
+## Use cases
 
-Use `PgOutput2Json` when you need to react to DB changes in near real-time:
+Use it to react to database changes as they happen:
 
-- 🔄 Background tasks triggered by inserts/updates
-- ⚡ Low-latency application cache updates
-- 📝 Asynchronous logging (to file or another DB)
-- 📊 Real-time data aggregation
-- 🛠️ Lightweight ETL for DWH solutions
+- Background tasks triggered by inserts and updates
+- Application caches updated with low latency
+- Asynchronous logging to a file or another database
+- Real-time aggregation
+- Lightweight ETL into a data warehouse
 
-All with **minimal latency** — events are dispatched shortly after a transaction is committed, though large transactions may introduce additional delay due to processing and transmission overhead.
+A change is sent shortly after its transaction commits. PostgreSQL sends a transaction only once it has committed, so the changes of a large transaction take longer to arrive.
 
-## 🔌 Supported Outputs
+## Supported outputs
 
-- ✅ **.NET application** via a simple delegate handler
-- ✅ **Kafka** (used by [PgHook.Kafka](https://github.com/PgHookCom/PgHook.Kafka))
-- ✅ **RabbitMQ** (Streams + Classic Queues - used by [PgHook.RabbitMqStreams](https://github.com/PgHookCom/PgHook.RabbitMqStreams))
-- ✅ **Redis** (Streams + Pub/Sub Channels - used by [PgHook.Redis](https://github.com/PgHookCom/PgHook.Redis))
-- ✅ **SQLite** (used by [PgFreshCache](https://github.com/PgOutput2Json/PgFreshCache))
-- ✅ **MongoDB**
-- ✅ **Amazon Kinesis**
-- ✅ **Amazon DynamoDB**
-- ✅ **ClickHouse**
-- ✅ **Azure Event Hubs**
-- ✅ **Webhooks** (used by [PgHook](https://github.com/PgHookCom/PgHook))
+- Your .NET application, through a delegate
+- Kafka (used by [PgHook.Kafka](https://github.com/PgHookCom/PgHook.Kafka))
+- RabbitMQ, classic queues and streams (streams used by [PgHook.RabbitMqStreams](https://github.com/PgHookCom/PgHook.RabbitMqStreams))
+- Redis, streams and Pub/Sub channels (used by [PgHook.Redis](https://github.com/PgHookCom/PgHook.Redis))
+- SQLite (used by [PgFreshCache](https://github.com/PgOutput2Json/PgFreshCache))
+- MongoDB
+- Amazon Kinesis
+- Amazon DynamoDB
+- ClickHouse
+- Azure Event Hubs
+- Webhooks (used by [PgHook](https://github.com/PgHookCom/PgHook))
 
-Plug-and-play adapters handle the heavy lifting — or handle messages directly in your app for maximum control.
+Each output is a package of its own. Without one, your delegate gets every message.
 
-## 🧠 How It Works
+## How it works
 
 PostgreSQL 10+ ships with a built-in logical decoding plugin called `pgoutput`, which emits row-level changes (INSERT/UPDATE/DELETE) over a replication slot.
 
 `PgOutput2Json`:
 
 1. Connects to a replication slot via `pgoutput`
-2. Converts change events into clean JSON
-3. Sends them to your application or a supported message broker
-
-No extra plugins needed — `pgoutput` comes with PostgreSQL by default.
+2. Converts the changes to JSON
+3. Sends them to your application, or to an output: a message broker, a webhook or a database
 
 PgOutput2Json needs **PostgreSQL 14 or newer**, and is tested with versions 14 to 18. Row filters and column lists in publications need PostgreSQL 15.
 
@@ -63,7 +61,7 @@ The change events JSON format:
 
 The table name is `schema.table`. A schema or a table name that has a dot in it is quoted, with its double quotes doubled: `"sales.eu".orders`, `public."order.items"`, so two tables are never one name. The same name is used in `WithPgColumns` and `WithPartitionKeyFields`. Versions before 2.2 joined these names without quotes: a table with a dot in its schema or table name gets a new name, and with the initial data copy it is copied again.
 
-### Message Key
+### Message key
 
 Besides the JSON, every message has a key: the values of the table's key columns, e.g. `[1]`. Depending on the output, it is the message key (Kafka), the routing or partition key (RabbitMQ, Redis, Kinesis, and Kafka without partition-key columns), or the message id (Azure Event Hubs, RabbitMQ Streams).
 
@@ -89,7 +87,7 @@ If the message key matters, use `DEFAULT`, or `USING INDEX` on a stable unique k
 
 A large value that an update did not change is not sent by PostgreSQL. It is written as `"__TOAST__"`.
 
-### Compact Mode
+### Compact mode
 
 Compact mode is off by default. Your message handler, the message brokers and the webhooks get `"k"` and `"r"` as objects with the column names, as shown above, unless you turn compact mode on.
 
@@ -109,7 +107,7 @@ Partitioned outputs (Kafka topics with more than one partition, RabbitMQ super s
 
 The outputs that store the rows (SQLite, MongoDB, DynamoDB, ClickHouse) work with compact rows internally, whatever `WriteMode` is set to. You never see that JSON, and there is nothing to configure for them.
 
-## 🔁 Delivery and Deduplication
+## Delivery and deduplication
 
 Delivery is **at-least-once**. A batch of changes is confirmed to PostgreSQL only after the output has acknowledged it. After a failure or a restart, PostgreSQL replays everything that was not confirmed, and those changes are published again, in their original order.
 
@@ -147,17 +145,17 @@ On its next connect the listener finds an identifier that is not the server's, m
 
 If an output's position is from a later epoch or timeline than the source's (the source has lost its epoch, or is behind the server the output was fed from), every change would be skipped as a duplicate. The listener stops with an error instead.
 
-## 🧪 Testing
+## Testing
 
 Every output is covered by integration tests, which run on each change against PostgreSQL 14 to 18.
 
 To measure the throughput on your own machine, run the [benchmark](https://github.com/PgOutput2Json/PgOutput2Json/tree/main/src/PgOutput2Json.Benchmark): it copies and streams rows to a null output or to ClickHouse, and reports rows per second, CPU and allocations.
 
-## 🤖 AI-assisted Development
+## AI-assisted development
 
-For transparency: as of recently, we use AI tools (e.g. Claude Code) for some development tasks — writing and reviewing code, tests, and documentation, and analyzing issues. AI-assisted changes go through the same review and testing as everything else before they are merged into a release.
+For transparency: as of recently, we use AI tools (e.g. Claude Code) for some development tasks: writing and reviewing code, tests, and documentation, and analyzing issues. AI-assisted changes go through the same review and testing as everything else before they are merged into a release.
 
-## Quick Start
+## Quick start
 
 ### Configure `postgresql.conf`
 
@@ -172,13 +170,13 @@ max_wal_senders = 10
 max_replication_slots = 10
 ```
 
-Other necessary settings usually have appropriate default values for a basic setup.
+The defaults of the other settings are enough for a basic setup.
 
-> **Note:** PostgreSQL must be **restarted** after modifying this setting.
+> **Note:** PostgreSQL must be restarted after changing this setting.
 
-### Create a Replication User
+### Create a replication user
 
-Next, create a user in PostgreSQL that will be used for replication. Run the following SQL command:
+Create a user for replication:
 
 ```sql
 CREATE USER pgoutput2json WITH  
@@ -186,15 +184,11 @@ CREATE USER pgoutput2json WITH
     REPLICATION;
 ```
 
-If you are connecting from a remote machine, don't forget to modify `pg_hba.conf` to allow non-local connections for this user. After modifying `pg_hba.conf`, apply the changes by either:
+If the worker connects from another machine, allow this user's connections in `pg_hba.conf`, then reload the configuration: send `SIGHUP` to the PostgreSQL process, run `pg_ctl reload`, or run `SELECT pg_reload_conf();`.
 
-- Sending a **SIGHUP** to the PostgreSQL process  
-- Running `pg_ctl reload`  
-- Or executing: `SELECT pg_reload_conf();`
+### Create a publication
 
-### Create a Publication
-
-Now, connect to the target database and create a publication to specify which tables and actions should be replicated:
+Connect to the database that has the tables, and create a publication with the tables and the changes to replicate:
 
 ```sql
 CREATE PUBLICATION my_publication  
@@ -206,17 +200,17 @@ In the example code below, we'll assume the database name is `my_database`.
 
 ## Using Kafka
 
-Kafka is supported out of the box and works similarly to the RabbitMQ integrations. PgOutput2Json will publish JSON messages directly to a Kafka topic.
+PgOutput2Json.Kafka publishes the changes as JSON messages to a Kafka topic.
 
-### Set Up Kafka
+### Set up Kafka
 
-Ensure you have a running Kafka broker accessible to your .NET application. This example assumes Kafka is running locally on the default port `9092`.
+You need a Kafka broker that your application can reach. This example uses one on localhost, on the default port `9092`.
 
-Create a topic in Kafka named `my_topic`. You can do this using Kafka’s command-line tools or through a Kafka UI.
+Create a topic named `my_topic`, with Kafka's command-line tools or in a Kafka UI.
 
-### Create .NET Worker Service
+### Create a .NET Worker Service
 
-Set up a new **.NET Worker Service** and add the following package reference:
+Create a .NET Worker Service project and add the following package reference:
 
 ```
 dotnet add package PgOutput2Json.Kafka
@@ -256,11 +250,11 @@ public class Worker : BackgroundService
 }
 ```
 
-Once the service is running, any changes made to the tables listed in `my_publication` will be published to the `my_topic` topic in Kafka as JSON messages.
+While the service runs, the changes to the tables of `my_publication` are published to `my_topic` as JSON messages.
 
-> **Note:** This example uses a **temporary replication slot**, meaning it won’t capture changes made while the worker was stopped.
+> **Note:** This example uses a temporary replication slot, so it does not get the changes made while the worker was stopped.
 
-### Delivery Guarantees
+### Delivery guarantees
 
 Messages are confirmed to PostgreSQL in batches, and only after Kafka has acknowledged every message in the batch. If the batch fails, it is not confirmed: the publisher reconnects and PostgreSQL replays the unconfirmed changes.
 
@@ -297,36 +291,27 @@ Messages are routed by the message key. With partition key columns configured fo
 
 At the end of every batch the listener waits until Kafka has acknowledged all of its messages (with `acks=all`, which idempotence needs). `UseKafka` therefore sets the batch size to 10,000 changes (the default of the library is 100). In our [benchmark](https://github.com/PgOutput2Json/PgOutput2Json/tree/main/src/PgOutput2Json.Benchmark) the initial copy ran at about 140,000 rows per second and the stream at about 94,000 with batches of 10,000, and at about 8,800 and 8,300 with batches of 100 (measured on a Hetzner CX33, a cost-optimized cloud server with 4 shared vCPUs and 8 GB RAM, with PostgreSQL and Kafka in Docker on the same machine). The batching of librdkafka itself (`linger.ms`, 5 ms by default) made no difference there. To use another size, call `WithBatchSize` after `UseKafka`. A batch that is not full is still confirmed after the batch wait time (100 ms by default). After an error, the unconfirmed messages of the batch are sent again. A batch can be larger than the producer's queue (`queue.buffering.max.messages`, 100,000 messages by default, and `queue.buffering.max.kbytes`, 1 GB), for example a large transaction with [`WithConfirmOnTransactionBoundary`](https://pg2json.com/docs/configuration/#delivery): the publisher then waits until Kafka has acknowledged enough messages to make room, for at most `ConfirmTimeout`.
 
-## Working with Permanent Replication Slots
+## Working with permanent replication slots
 
-If you want to capture changes made while the worker is stopped, you need a permanent replication slot. 
+To get the changes made while the worker is stopped, use a permanent replication slot. A slot is a stream of the changes of one database, which PostgreSQL sends to a client in commit order, and keeps until the client confirms them.
 
-In the context of logical replication, a slot represents a stream of changes that can be replayed to a client in the order they were made on the origin server. 
-Each slot streams a sequence of changes from a single database.
-
-To create a replication slot, call the `pg_create_logical_replication_slot` function in the same database that holds the tables being tracked:
+Create it with `pg_create_logical_replication_slot`, in the database that has the tables:
 
 ```sql
 SELECT * FROM pg_create_logical_replication_slot('my_slot', 'pgoutput');
 ```
 
-The first parameter is the name of the slot, **that must be unique across all databases in a PostgreSQL cluster**. Make sure you specify `pgoutput` as the second parameter - that specifies the correct logical decoding plugin.
+The first argument is the name of the slot, which must be unique across all the databases of the cluster. The second is the logical decoding plugin, which must be `pgoutput`.
 
-The current position of each slot is persisted only at checkpoint, so in the case of a crash, the slot may return to an earlier log sequence number (LSN), which will then cause recent changes to be sent again when the server restarts. 
+PostgreSQL saves the position of a slot only at checkpoints, so after a crash the slot can go back to an earlier log sequence number (LSN), and the recent changes are sent again when the server restarts. The client must therefore handle a change that arrives more than once: see [Delivery and deduplication](#delivery-and-deduplication).
 
-> **Note:** It is the responsibility of the receiving client to avoid the ill effects from handling the same message more than once.
-
-⚠️ **Important:** Replication slots persist across crashes and know nothing about the state of their consumer(s). They will prevent removal of required resources even when there is no connection using them. This consumes storage because neither required WAL nor required rows from the system catalogs can be removed by VACUUM as long as they are required by a replication slot. 
-
-**In extreme cases, this could cause the database to shut down to prevent transaction ID wraparound.**
-
-**So, if a slot is no longer required, it should be dropped.** To drop a replication slot, use:
+**Important:** A slot survives crashes and knows nothing about its consumer. Even when nothing is connected to it, it keeps the WAL its client has not confirmed, and the rows of the system catalogs that decoding may still need, which VACUUM then cannot remove. A forgotten slot therefore keeps WAL until the disk is full (unless `max_slot_wal_keep_size` is set: the slot is then invalidated), and in the worst case the database shuts down to prevent transaction ID wraparound. Drop a slot you no longer need:
 
 ```sql
 SELECT * FROM pg_drop_replication_slot('my_slot');
 ```
 
-Once the replication slot is created, to use it, simply specify the name of the slot in the `PgOutput2JsonBuilder`:
+To use the slot, give its name to the `PgOutput2JsonBuilder`:
 
 ```csharp
 // ...

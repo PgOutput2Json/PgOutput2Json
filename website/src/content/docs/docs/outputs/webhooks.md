@@ -3,19 +3,19 @@ title: Webhooks
 description: Deliver PostgreSQL changes in batches to an HTTP endpoint with PgOutput2Json.Webhooks.
 ---
 
-PgOutput2Json supports delivering row changes in batches to an HTTP endpoint.
+PgOutput2Json.Webhooks delivers the changes to an HTTP endpoint, in batches.
 
 > **Important:** First set up PostgreSQL as described in [Getting started](../../getting-started/).
 
 ## Create a .NET Worker Service
 
-Set up a new **.NET Worker Service** and add the following package reference:
+Create a .NET Worker Service project and add the following package reference:
 
 ```
 dotnet add package PgOutput2Json.Webhooks
 ```
 
-In your `Worker.cs`, use the following code to configure change propagation to a webhook:
+In your `Worker.cs`, add the following code:
 
 ```csharp
 using PgOutput2Json;
@@ -76,14 +76,14 @@ If `options.UseStandardWebhooks` is `false`, which is the default, each request 
   See: [Validating Webhook Deliveries](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)
 
 If `options.UseStandardWebhooks` is `true` then each request includes standard headers:
-- `webhook-id`: Id of the message in format FirstDedupKey_LastDedupKey, (eg. `2485645760_2485645760`).
-  Note that this is not fully standard compliant. It can only be used for idempotency check if the `BatchSize` is 1.
-  Otherwise, deduplication keys from the individual messages should be used.
+- `webhook-id`: the transaction final LSN (`w`) of the first and of the last message of the batch, joined with `_` (`2485645760_2485645760`).
+  The standard asks for a unique id, and this one is not: the changes of one transaction have the same `w`, also with a batch size of 1.
+  Deduplicate with the key of each message (`e`, `tl`, `w`, `n`).
 - `webhook-timestamp`: Integer unix timestamp (seconds since epoch).
 - `webhook-signature`: The signature of the webhook. See: [Standard Webhooks](https://www.standardwebhooks.com/).
 
 In both cases, the request includes:
-- `User-Agent`: string in this format: `PgHook/ReplicationSlotName`;
+- `User-Agent`: `PgHook/` and the name of the replication slot (`PgHook/my_slot`).
 
 ## Batch size
 

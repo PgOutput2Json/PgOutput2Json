@@ -3,19 +3,19 @@ title: RabbitMQ Streams
 description: Publish PostgreSQL changes to RabbitMQ streams and super streams with PgOutput2Json.RabbitMqStreams.
 ---
 
-Using RabbitMQ Streams is similar to the standard RabbitMQ setup, but instead of creating an exchange and binding queues, you need to create a stream, and configure the stream protocol in RabbitMQ.
+RabbitMQ Streams needs a stream, and the stream protocol enabled in RabbitMQ, instead of an exchange and queues.
 
 > **Important:** First set up PostgreSQL as described in [Getting started](../../getting-started/).
 
-## Set Up RabbitMQ Streams
+## Set up RabbitMQ Streams
 
-Before using RabbitMQ Streams, ensure that the RabbitMQ Streams plugin is enabled. The stream protocol must be active for the stream to work.
+Enable the stream plugin (`rabbitmq-plugins enable rabbitmq_stream`), which serves the stream protocol, on port 5552 by default.
 
-Create a stream in RabbitMQ, for example, a stream named `my_stream`. You can do this from the RabbitMQ management interface or through the appropriate RabbitMQ commands.
+Create a stream, for example `my_stream`, in the management UI or from the command line.
 
-## Create .NET Worker Service
+## Create a .NET Worker Service
 
-Set up a new **.NET Worker Service** and add the following package reference:
+Create a .NET Worker Service project and add the following package reference:
 
 ```
 dotnet add package PgOutput2Json.RabbitMqStreams
@@ -61,10 +61,9 @@ public class Worker : BackgroundService
 }
 ```
 
-Once the stream is configured in RabbitMQ and the .NET service is running, changes to the PostgreSQL tables specified in `my_publication` will be pushed to the `my_stream` stream in RabbitMQ.
-No need to manage exchanges or queues — everything will flow directly through the stream.
+While the service runs, the changes to the tables of `my_publication` are published to `my_stream`.
 
-## Super Streams and Compact Mode
+## Super streams and compact mode
 
 In compact mode (`JsonWriteMode.Compact`), row values are sent without column names, and the schema (`"s"`) comes only with the first row of a table after a connect or a table change. A super stream spreads the rows of a table across its partitions, so the schema lands in only one partition.
 

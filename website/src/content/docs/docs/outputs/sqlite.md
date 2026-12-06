@@ -3,10 +3,9 @@ title: SQLite
 description: Copy changed PostgreSQL rows to a SQLite database with PgOutput2Json.Sqlite.
 ---
 
-PgOutput2Json supports copying modified PostgreSQL rows to SQLite. By default, rows are copied only when they change, using logical replication.
-Optionally, initial data copy can be enabled with `WithInitialDataCopy(true)` when configuring the builder.
+PgOutput2Json.Sqlite copies PostgreSQL rows to a SQLite database when they change. To copy the rows that are already in the tables as well, turn on the initial data copy with `WithInitialDataCopy(true)`.
 
-The PgOutput2Json library will create the SQLite database if it does not already exist, along with any table included in logical replication. A table is created the first time a row belonging to that table is changed. If a table already exists, it is not modified, but new columns will be created automatically, if a new column is added to the source PostgreSQL table.
+The output creates the database file if it does not exist, and a table for each table of the publication when it gets the first row of the table. It does not change a table that exists, except to add the columns that are added to the PostgreSQL table.
 
 A table of the `public` schema keeps its name in SQLite (`orders`), a table of another schema is named `schema_table` (`sales_orders`). Set `options.GetTableName` to choose the names yourself: it gets the schema and the table name apart. Two PostgreSQL tables with the same SQLite name are an error. Versions before 2.2 dropped the schema, so tables with the same name in two schemas shared one SQLite table: after the upgrade the rows of a table of another schema than `public` go into a table with the new name, which starts empty. To keep the old names, set `options.GetTableName = (schema, table) => table;`.
 
@@ -38,13 +37,13 @@ Every batch of changes is one transaction. `UseSqlite` sets the batch size to 1,
 
 ## Create a .NET Worker Service
 
-Set up a new **.NET Worker Service** and add the following package reference:
+Create a .NET Worker Service project and add the following package reference:
 
 ```
 dotnet add package PgOutput2Json.Sqlite
 ```
 
-In your `Worker.cs`, use the following code to configure change propagation to SQLite:
+In your `Worker.cs`, add the following code:
 
 ```csharp
 using PgOutput2Json;
