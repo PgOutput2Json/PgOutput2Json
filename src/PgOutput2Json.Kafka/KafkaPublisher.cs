@@ -52,15 +52,64 @@ namespace PgOutput2Json.Kafka
                 _logger.LogDebug("Publishing to Topic={Topic}, Key={Key}, Body={Body}", _options.Topic, Encoding.UTF8.GetString(keyBytes), message.Json.ToString());
             }
 
-            producer.Produce(new TopicPartition(_options.Topic, partition), new Message<byte[], byte[]>
+            Produce(producer, new TopicPartition(_options.Topic, partition), new Message<byte[], byte[]>
             {
                 Key = keyBytes,
                 Value = Utf8Buffer.ToArray(message.Json),
                 Headers = headers
             },
-            OnDelivery);
+            token);
 
             return Task.CompletedTask;
+        }
+
+        /// <summary>
+        /// librdkafka keeps at most queue.buffering.max.messages (100,000 by default) and queue.buffering.max.kbytes
+        /// (1 GB) of messages that Kafka has not acknowledged yet. A batch larger than that (a large BatchSize, or a large
+        /// transaction with ConfirmOnTransactionBoundary) waits until there is room: failing would only make the listener
+        /// publish the same batch again, and fail again. The wait has the deadline of the confirm.
+        /// </summary>
+        private void Produce(IProducer<byte[], byte[]> producer, TopicPartition topicPartition, Message<byte[], byte[]> message, CancellationToken token)
+        {
+            Stopwatch? waiting = null;
+            var nextWarning = _confirmWarningInterval;
+
+            while (true)
+            {
+                try
+                {
+                    producer.Produce(topicPartition, message, OnDelivery);
+                    return;
+                }
+                catch (ProduceException<byte[], byte[]> ex) when (ex.Error.Code == ErrorCode.Local_QueueFull)
+                {
+                    waiting ??= Stopwatch.StartNew();
+
+                    token.ThrowIfCancellationRequested();
+
+                    // waits until the queue is empty or the slice is over; with the default background polling, Poll
+                    // may not be called
+                    var outstanding = producer.Flush(_queueFullSlice);
+
+                    ThrowIfDeliveryFailed();
+
+                    var elapsed = waiting.Elapsed;
+                    var timeout = _options.ConfirmTimeout;
+
+                    if (timeout > TimeSpan.Zero && timeout != Timeout.InfiniteTimeSpan && elapsed >= timeout)
+                    {
+                        throw new TimeoutException($"The queue of the Kafka producer for topic {_options.Topic} was full for {timeout}: Kafka did not acknowledge {outstanding} messages", ex);
+                    }
+
+                    if (elapsed >= nextWarning)
+                    {
+                        _logger?.LogWarning("The queue of the Kafka producer is full, waiting for Kafka to acknowledge {Outstanding} messages for topic {Topic} for {Elapsed}",
+                            outstanding, _options.Topic, elapsed);
+
+                        nextWarning += _confirmWarningInterval;
+                    }
+                }
+            }
         }
 
         private void OnDelivery(DeliveryReport<byte[], byte[]> deliveryReport)
@@ -242,6 +291,7 @@ namespace PgOutput2Json.Kafka
         }
 
         private static readonly TimeSpan _flushSlice = TimeSpan.FromMilliseconds(500);
+        private static readonly TimeSpan _queueFullSlice = TimeSpan.FromMilliseconds(50);
         private static readonly TimeSpan _confirmWarningInterval = TimeSpan.FromSeconds(30);
 
         private IProducer<byte[], byte[]>? _producer;
