@@ -47,10 +47,15 @@ namespace PgOutput2Json
         private const string FinalMarker = "__FINAL__"; // "all tables copied" row of the old progress table
 
         /// <summary>
-        /// Brings the stored states in line with the publications and returns the state of every published table.
+        /// Brings the stored states in line with the publications and returns the state of every published table,
+        /// and the epoch of the source (see <see cref="SourceLineage"/>) for its system identifier.
         /// With the initial copy off, every table is returned as ready, whatever is stored.
         /// </summary>
-        public static async Task<List<TableState>> RegisterTablesAsync(ReplicationListenerOptions options, NpgsqlDataSource dataSource, ILogger? logger, CancellationToken token)
+        public static async Task<(List<TableState> States, uint Epoch)> RegisterTablesAsync(ReplicationListenerOptions options,
+                                                                                             NpgsqlDataSource dataSource,
+                                                                                             string systemId,
+                                                                                             ILogger? logger,
+                                                                                             CancellationToken token)
         {
             using var cn = dataSource.CreateConnection();
 
@@ -58,23 +63,25 @@ namespace PgOutput2Json
 
             var tables = await GetPublishedTablesAsync(cn, options, null, token).ConfigureAwait(false);
 
+            // a temporary slot starts from where it was created each time: nothing it published can come again
             if (!IsTracked(options))
             {
-                return tables.Select(t => new TableState(t, options.CopyData ? StateInit : StateReady, 0)).ToList();
+                return (tables.Select(t => new TableState(t, options.CopyData ? StateInit : StateReady, 0)).ToList(), 0);
             }
 
             try
             {
-                return await RegisterTablesAsync(cn, tables, options, logger, token).ConfigureAwait(false);
+                return await RegisterTablesAsync(cn, tables, options, systemId, logger, token).ConfigureAwait(false);
             }
             catch (PostgresException ex) when (!options.CopyData)
             {
                 // streaming does not depend on the state, so a database that cannot store it (missing
                 // privileges, a read-only standby) must not stop a listener that does not copy
-                logger?.LogWarning(ex, "Could not store the table states in schema {Schema}. Streaming continues, " +
-                    "but if the initial data copy is enabled later, all the tables will be copied.", Schema);
+                logger?.LogWarning(ex, "Could not store the table states and the epoch in schema {Schema}. Streaming continues with epoch 0, " +
+                    "but if the initial data copy is enabled later, all the tables will be copied, and a switch to another cluster " +
+                    "is not recognized.", Schema);
 
-                return tables.Select(t => new TableState(t, StateReady, 0)).ToList();
+                return (tables.Select(t => new TableState(t, StateReady, 0)).ToList(), 0);
             }
         }
 
@@ -106,17 +113,20 @@ namespace PgOutput2Json
             return !options.UseTemporarySlot && !string.IsNullOrWhiteSpace(options.ReplicationSlotName);
         }
 
-        private static async Task<List<TableState>> RegisterTablesAsync(NpgsqlConnection cn,
-                                                                         List<PublishedTable> tables,
-                                                                         ReplicationListenerOptions options,
-                                                                         ILogger? logger,
-                                                                         CancellationToken token)
+        private static async Task<(List<TableState> States, uint Epoch)> RegisterTablesAsync(NpgsqlConnection cn,
+                                                                                              List<PublishedTable> tables,
+                                                                                              ReplicationListenerOptions options,
+                                                                                              string systemId,
+                                                                                              ILogger? logger,
+                                                                                              CancellationToken token)
         {
             var slotName = options.ReplicationSlotName;
 
             await EnsureTableAsync(cn, token).ConfigureAwait(false);
 
             using var tx = await cn.BeginTransactionAsync(token).ConfigureAwait(false);
+
+            var epoch = await GetEpochAsync(cn, tx, slotName, systemId, logger, token).ConfigureAwait(false);
 
             var states = await LoadStatesAsync(cn, tx, slotName, token).ConfigureAwait(false);
 
@@ -177,7 +187,55 @@ namespace PgOutput2Json
 
             await tx.CommitAsync(token).ConfigureAwait(false);
 
-            return result;
+            return (result, epoch);
+        }
+
+        /// <summary>
+        /// The epoch of the source for a slot: 0 the first time, and one more each time the listener finds another
+        /// system identifier than the stored one - the state tables were carried over to another cluster, whose
+        /// LSNs and timelines cannot be compared with those of the old one. A promoted standby has the same
+        /// system identifier (and these tables, replicated physically), so the epoch stays: its timeline orders its changes.
+        /// </summary>
+        private static async Task<uint> GetEpochAsync(NpgsqlConnection cn, NpgsqlTransaction tx, string slotName, string systemId, ILogger? logger, CancellationToken token)
+        {
+            using var cmd = new NpgsqlCommand($"SELECT system_identifier, epoch FROM {Schema}.source_epoch WHERE slot_name = @slot_name FOR UPDATE", cn, tx);
+
+            cmd.Parameters.AddWithValue("slot_name", slotName);
+
+            string? storedSystemId = null;
+            uint epoch = 0;
+
+            using (var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false))
+            {
+                if (await reader.ReadAsync(token).ConfigureAwait(false))
+                {
+                    storedSystemId = reader.GetString(0);
+                    epoch = (uint)reader.GetInt64(1);
+                }
+            }
+
+            if (storedSystemId == systemId) return epoch;
+
+            if (storedSystemId != null)
+            {
+                epoch++;
+
+                logger?.LogWarning("The source is another cluster (system identifier {SystemId}, was {StoredSystemId}): the changes of slot {SlotName} " +
+                    "continue with epoch {Epoch}", systemId, storedSystemId, slotName, epoch);
+            }
+
+            cmd.CommandText = $@"
+INSERT INTO {Schema}.source_epoch (slot_name, system_identifier, epoch)
+VALUES (@slot_name, @system_identifier, @epoch)
+ON CONFLICT (slot_name)
+DO UPDATE SET system_identifier = EXCLUDED.system_identifier, epoch = EXCLUDED.epoch, updated_at = now()";
+
+            cmd.Parameters.AddWithValue("system_identifier", systemId);
+            cmd.Parameters.AddWithValue("epoch", (long)epoch);
+
+            await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+
+            return epoch;
         }
 
         private static async Task EnsureTableAsync(NpgsqlConnection cn, CancellationToken token)
@@ -203,6 +261,16 @@ CREATE TABLE IF NOT EXISTS {Schema}.table_sync_state (
     lsn pg_lsn,
     updated_at timestamptz NOT NULL DEFAULT now(),
     CONSTRAINT pk_table_sync_state PRIMARY KEY (slot_name, table_name)
+)";
+            await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+
+            cmd.CommandText = $@"
+CREATE TABLE IF NOT EXISTS {Schema}.source_epoch (
+    slot_name text NOT NULL,
+    system_identifier text NOT NULL,
+    epoch bigint NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT pk_source_epoch PRIMARY KEY (slot_name)
 )";
             await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }

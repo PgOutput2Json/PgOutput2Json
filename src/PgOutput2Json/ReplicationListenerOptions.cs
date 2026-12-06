@@ -67,5 +67,13 @@ namespace PgOutput2Json
         /// Default is 10 seconds.
         /// </summary>
         public TimeSpan ReconnectDelay { get; internal set; } = TimeSpan.FromSeconds(10);
+
+        /// <summary>
+        /// Skips the transactions that have a replication origin: the changes that came to the source by replication,
+        /// such as those a subscription applies (pgoutput sends an Origin message after their Begin). The same as the
+        /// origin = none option of PostgreSQL's own subscriptions, but filtered by the listener: the server still sends
+        /// those changes. Default is false.
+        /// </summary>
+        public bool SkipReplicatedChanges { get; internal set; }
     }
 }

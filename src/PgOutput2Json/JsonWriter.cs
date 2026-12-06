@@ -12,8 +12,25 @@ namespace PgOutput2Json
 {
     public class JsonMessage
     {
+        /// <summary>The deduplication key, "w" in the JSON: the final LSN of the transaction.</summary>
         public ulong TxFinalLsn { get; internal set; }
+
+        /// <summary>The deduplication key, "n" in the JSON: the number of the change in its transaction.</summary>
         public ulong MessageNo { get; internal set; }
+
+        /// <summary>
+        /// The deduplication key, "e" in the JSON: the epoch of the source. It goes up by one when the listener finds
+        /// that the source is another cluster (another system identifier), whose positions cannot be compared with
+        /// those of the old one. The key is compared in the order epoch, <see cref="Timeline"/>, <see cref="TxFinalLsn"/>, <see cref="MessageNo"/>.
+        /// </summary>
+        public uint Epoch { get; internal set; }
+
+        /// <summary>
+        /// The deduplication key, "tl" in the JSON: the timeline the transaction was committed on, from the timeline
+        /// history of the source. A promoted standby starts a new timeline, and can reuse the LSNs of the old primary
+        /// after the switch point. 0 for a copied row, like the position.
+        /// </summary>
+        public uint Timeline { get; internal set; }
 
         /// <summary>
         /// True for the messages of a table's initial sync: the copied rows, and the changes a sync worker
@@ -39,6 +56,8 @@ namespace PgOutput2Json
         {
             TxFinalLsn = 0;
             MessageNo = 0;
+            Epoch = 0;
+            Timeline = 0;
             IsTableSync = false;
 
             Json.Clear(); 
@@ -161,6 +180,8 @@ namespace PgOutput2Json
 
             _result.TxFinalLsn = replMessage.TransactionFinalLsn;
             _result.MessageNo = replMessage.MessageNo;
+            _result.Epoch = replMessage.Epoch;
+            _result.Timeline = replMessage.Timeline;
 
             return _result;
         }
@@ -172,6 +193,10 @@ namespace PgOutput2Json
             JsonBuilder.Append(replMessage.TransactionFinalLsn);
             JsonBuilder.Append(",\"n\":");
             JsonBuilder.Append(replMessage.MessageNo);
+            JsonBuilder.Append(",\"e\":");
+            JsonBuilder.Append(replMessage.Epoch);
+            JsonBuilder.Append(",\"tl\":");
+            JsonBuilder.Append(replMessage.Timeline);
 
             if (_jsonOptions.WriteTimestamps)
             {
@@ -226,6 +251,10 @@ namespace PgOutput2Json
             JsonBuilder.Append(replMessage.TransactionFinalLsn);
             JsonBuilder.Append(",\"n\":");
             JsonBuilder.Append(replMessage.MessageNo);
+            JsonBuilder.Append(",\"e\":");
+            JsonBuilder.Append(replMessage.Epoch);
+            JsonBuilder.Append(",\"tl\":");
+            JsonBuilder.Append(replMessage.Timeline);
 
             if (_jsonOptions.WriteTimestamps)
             {

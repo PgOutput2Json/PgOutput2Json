@@ -77,6 +77,11 @@ namespace PgOutput2Json.Benchmark
                 return inner?.GetLastPublishedWalSeqAsync(token) ?? Task.FromResult<(ulong, ulong)>((0, 0));
             }
 
+            public override Task<(uint Epoch, uint Timeline, ulong TxFinalLsn, ulong MessageNo)> GetLastPublishedPositionAsync(CancellationToken token)
+            {
+                return inner?.GetLastPublishedPositionAsync(token) ?? Task.FromResult<(uint, uint, ulong, ulong)>((0, 0, 0, 0));
+            }
+
             public override ValueTask DisposeAsync()
             {
                 return inner?.DisposeAsync() ?? ValueTask.CompletedTask;

@@ -46,7 +46,8 @@ namespace PgOutput2Json
 
     /// <summary>
     /// Copies the rows of one table, as seen by an exported snapshot, to a publisher.
-    /// The rows are published with change type "C" and no position ("w" and "n" are 0).
+    /// The rows are published with change type "C" and no position ("w" and "n" are 0, and the timeline "tl" too),
+    /// in the epoch of the source ("e"): the lowest key of the epoch, so that a change of the table comes after them.
     /// </summary>
     internal static class TableCopy
     {
@@ -73,6 +74,7 @@ namespace PgOutput2Json
                                           IReadOnlyList<string>? PartitionKeyColumns,
                                           ReplicationListenerOptions ListenerOptions,
                                           JsonOptions JsonOptions,
+                                          uint Epoch,
                                           ConcurrentQueue<Chunk> Chunks,
                                           CopyProgress Progress,
                                           RowTable RowTable,
@@ -90,6 +92,7 @@ namespace PgOutput2Json
                                                  ReplicationListenerOptions listenerOptions,
                                                  NpgsqlDataSource dataSource,
                                                  JsonOptions jsonOptions,
+                                                 uint epoch,
                                                  PublishedTable table,
                                                  string snapshotName,
                                                  CopyProgress progress,
@@ -131,6 +134,7 @@ namespace PgOutput2Json
                                           partitionKeyCols,
                                           listenerOptions,
                                           jsonOptions,
+                                          epoch,
                                           chunks,
                                           progress,
                                           rowTable,
@@ -224,7 +228,7 @@ namespace PgOutput2Json
         /// </summary>
         private static async Task CopyChunksAsync(NpgsqlConnection connection, IMessagePublisher publisher, CopyContext context, CancellationToken token)
         {
-            var jsonMessage = new JsonMessage { IsTableSync = true };
+            var jsonMessage = new JsonMessage { IsTableSync = true, Epoch = context.Epoch };
 
             jsonMessage.TableName = context.Table.TableName;
             jsonMessage.SchemaName = context.Table.SchemaName;
@@ -236,7 +240,7 @@ namespace PgOutput2Json
             var value = new StringBuilder(256);
             var values = new List<string?>(100);
 
-            var row = new ChangeRow { ChangeType = RowChangeType.Copy, Table = context.RowTable, IsTableSync = true };
+            var row = new ChangeRow { ChangeType = RowChangeType.Copy, Table = context.RowTable, IsTableSync = true, Epoch = context.Epoch };
 
             while (context.Chunks.TryDequeue(out var chunk))
             {
@@ -295,6 +299,9 @@ namespace PgOutput2Json
             jsonMessage.Json.Append("{\"c\":\"C\"");
             jsonMessage.Json.Append(",\"w\":0");
             jsonMessage.Json.Append(",\"n\":0");
+            jsonMessage.Json.Append(",\"e\":");
+            jsonMessage.Json.Append(context.Epoch);
+            jsonMessage.Json.Append(",\"tl\":0");
 
             if (context.JsonOptions.WriteTableNames)
             {

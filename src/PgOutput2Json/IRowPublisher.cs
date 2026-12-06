@@ -165,6 +165,12 @@ namespace PgOutput2Json
         /// <summary>The deduplication key, "n" in the JSON: the number of the change in its transaction.</summary>
         public ulong MessageNo { get; internal set; }
 
+        /// <summary>The deduplication key, "e" in the JSON: the epoch of the source, see <see cref="JsonMessage.Epoch"/>.</summary>
+        public uint Epoch { get; internal set; }
+
+        /// <summary>The deduplication key, "tl" in the JSON: the timeline of the transaction, see <see cref="JsonMessage.Timeline"/>; 0 for a copied row.</summary>
+        public uint Timeline { get; internal set; }
+
         /// <summary>
         /// True for the rows of a table's initial sync, see <see cref="JsonMessage.IsTableSync"/>: a publisher that saves its position must not save theirs.
         /// </summary>

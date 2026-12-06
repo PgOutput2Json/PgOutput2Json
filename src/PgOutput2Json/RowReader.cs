@@ -58,6 +58,8 @@ namespace PgOutput2Json
             row.Table = entry.Table;
             row.TxFinalLsn = message.TransactionFinalLsn;
             row.MessageNo = message.MessageNo;
+            row.Epoch = message.Epoch;
+            row.Timeline = message.Timeline;
             row.IsTableSync = false;
             row.CommitTimestamp = message.CommitTimeStamp;
             row.ServerClock = ((TransactionalMessage)message.Message).ServerClock;

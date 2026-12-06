@@ -126,6 +126,9 @@ namespace PgOutput2Json
 
                     _logger.SafeLogInfo("Connected to PostgreSQL");
 
+                    // the system identifier for the epoch, and the timelines of the changes
+                    var source = await SourceLineage.ReadAsync(state.Connection, cancellationToken).ConfigureAwait(false);
+
                     var slotName = string.IsNullOrWhiteSpace(_options.ReplicationSlotName)
                             ? $"pg2j_{Guid.NewGuid().ToString().Replace("-", "")}"
                             : _options.ReplicationSlotName;
@@ -146,13 +149,17 @@ namespace PgOutput2Json
                     }
 
                     // registers the published tables and, with the initial copy on, syncs the new ones in the background
-                    var tableSync = state.TableSync = await TableSync.StartAsync(_messagePublisherFactory, _options, dataSource, _jsonOptions, slotName, _loggerFactory, cancellationToken)
+                    var tableSync = state.TableSync = await TableSync.StartAsync(_messagePublisherFactory, _options, dataSource, _jsonOptions, slotName, source, _loggerFactory, cancellationToken)
                         .ConfigureAwait(false);
+
+                    var lineage = tableSync.Lineage;
 
                     state.MessagePublisher = _messagePublisherFactory.CreateMessagePublisher(_options, slotName, _loggerFactory);
 
-                    // (0, 0) unless the publisher saves its position with the data
-                    var lastPublished = await state.MessagePublisher.GetLastPublishedWalSeqAsync(cancellationToken).ConfigureAwait(false);
+                    // (0, 0, 0, 0) unless the publisher saves its position with the data
+                    var lastPublished = await state.MessagePublisher.GetLastPublishedPositionAsync(cancellationToken).ConfigureAwait(false);
+
+                    lineage.EnsureNotBehind(lastPublished);
 
                     var replicationMessage = new ReplicationMessage();
 
@@ -180,6 +187,9 @@ namespace PgOutput2Json
 
                     long skippedCount = 0;
                     bool startingUp = true; // skip messages only during startup
+
+                    // a transaction with a replication origin, skipped with SkipReplicatedChanges
+                    var isReplicated = false;
 
                     // linkedCts.Token is used only in this foreach loop,
                     // since lock ensures idle confirm cannot happen at the same time
@@ -216,12 +226,23 @@ namespace PgOutput2Json
                             {
                                 replicationMessage.CommitTimeStamp = beginMsg.TransactionCommitTimestamp;
                                 replicationMessage.TransactionFinalLsn = (ulong)beginMsg.TransactionFinalLsn;
+                                replicationMessage.Epoch = lineage.Epoch;
+                                replicationMessage.Timeline = lineage.GetTimeline(replicationMessage.TransactionFinalLsn);
                                 replicationMessage.MessageNo = 0UL;
+                                isReplicated = false;
                                 continue;
+                            }
+
+                            // sent after the Begin of a transaction that came by replication
+                            if (message is OriginMessage)
+                            {
+                                isReplicated = _options.SkipReplicatedChanges;
                             }
 
                             if (message is CommitMessage commitMsg)
                             {
+                                isReplicated = false;
+
                                 // DO NOT REMOVE THIS
                                 // This is checked multiple times, we must confirm this WalEnd too,
                                 // since the whole transaction will repeat otherwise.
@@ -248,23 +269,31 @@ namespace PgOutput2Json
                                 // after it commits at a higher LSN. The counter is incremented to 1 below.
                                 replicationMessage.TransactionFinalLsn = (ulong)nonTxMsg.MessageLsn;
                                 replicationMessage.CommitTimeStamp = nonTxMsg.ServerClock;
+                                replicationMessage.Epoch = lineage.Epoch;
+                                replicationMessage.Timeline = lineage.GetTimeline(replicationMessage.TransactionFinalLsn);
                                 replicationMessage.MessageNo = 0UL;
                             }
 
-                            if (message is InsertMessage ||
-                                message is DefaultUpdateMessage ||
-                                message is FullUpdateMessage ||
-                                message is IndexUpdateMessage ||
-                                message is KeyDeleteMessage ||
-                                message is FullDeleteMessage ||
-                                message is LogicalDecodingMessage)
+                            // a non-transactional message comes between transactions, so it is never skipped as replicated
+                            if (!isReplicated
+                                && (message is InsertMessage ||
+                                    message is DefaultUpdateMessage ||
+                                    message is FullUpdateMessage ||
+                                    message is IndexUpdateMessage ||
+                                    message is KeyDeleteMessage ||
+                                    message is FullDeleteMessage ||
+                                    message is LogicalDecodingMessage))
                             {
                                 replicationMessage.Message = message;
                                 replicationMessage.MessageNo++;
 
-                                // up to the position the publisher returned, (0, 0) for one that keeps none
+                                // up to the position the publisher returned, (0, 0, 0, 0) for one that keeps none
                                 if (startingUp
-                                    && (replicationMessage.TransactionFinalLsn, replicationMessage.MessageNo).CompareTo(lastPublished) <= 0)
+                                    && SourceLineage.IsAtOrBefore(replicationMessage.Epoch,
+                                                                  replicationMessage.Timeline,
+                                                                  replicationMessage.TransactionFinalLsn,
+                                                                  replicationMessage.MessageNo,
+                                                                  lastPublished))
                                 {
                                     // already processed
                                     skippedCount++;

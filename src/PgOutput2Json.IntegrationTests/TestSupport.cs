@@ -11,7 +11,8 @@ using Npgsql;
 
 namespace PgOutput2Json.IntegrationTests
 {
-    internal sealed record PublishedMessage(string Json, string Table, string Key, string PartitionKey, ulong TxFinalLsn, ulong MessageNo, bool IsTableSync = false, int Publisher = 0);
+    internal sealed record PublishedMessage(string Json, string Table, string Key, string PartitionKey, ulong TxFinalLsn, ulong MessageNo, bool IsTableSync = false, int Publisher = 0,
+                                            uint Epoch = 0, uint Timeline = 0);
 
     internal static class Db
     {
@@ -185,7 +186,9 @@ namespace PgOutput2Json.IntegrationTests
                     message.TxFinalLsn,
                     message.MessageNo,
                     message.IsTableSync,
-                    number));
+                    number,
+                    message.Epoch,
+                    message.Timeline));
 
                 // the messages of a table sync must not move the position
                 if (message.IsTableSync)
