@@ -46,8 +46,11 @@ namespace PgOutput2Json
 
     /// <summary>
     /// Copies the rows of one table, as seen by an exported snapshot, to a publisher.
-    /// The rows are published with change type "C" and no position ("w" and "n" are 0, and the timeline "tl" too),
-    /// in the epoch of the source ("e"): the lowest key of the epoch, so that a change of the table comes after them.
+    /// The rows are published with change type "C" and the key of the position the sync slot streams from after the
+    /// copy: the epoch of the source ("e"), the timeline of that LSN ("tl"), the LSN ("w") and message number 0 ("n").
+    /// Every change the slot sends after the copy committed at or after that LSN and has "n" from 1, so it comes after
+    /// the copied rows, also a change from before the snapshot of a copy made again; and the copied rows come after
+    /// everything published for the table before that LSN, such as the rows of a sync whose slot was lost.
     /// </summary>
     internal static class TableCopy
     {
@@ -75,6 +78,8 @@ namespace PgOutput2Json
                                           ReplicationListenerOptions ListenerOptions,
                                           JsonOptions JsonOptions,
                                           uint Epoch,
+                                          uint Timeline,
+                                          ulong Lsn,
                                           ConcurrentQueue<Chunk> Chunks,
                                           CopyProgress Progress,
                                           RowTable RowTable,
@@ -93,6 +98,8 @@ namespace PgOutput2Json
                                                  NpgsqlDataSource dataSource,
                                                  JsonOptions jsonOptions,
                                                  uint epoch,
+                                                 uint timeline,
+                                                 ulong lsn,
                                                  PublishedTable table,
                                                  string snapshotName,
                                                  CopyProgress progress,
@@ -135,6 +142,8 @@ namespace PgOutput2Json
                                           listenerOptions,
                                           jsonOptions,
                                           epoch,
+                                          timeline,
+                                          lsn,
                                           chunks,
                                           progress,
                                           rowTable,
@@ -228,7 +237,7 @@ namespace PgOutput2Json
         /// </summary>
         private static async Task CopyChunksAsync(NpgsqlConnection connection, IMessagePublisher publisher, CopyContext context, CancellationToken token)
         {
-            var jsonMessage = new JsonMessage { IsTableSync = true, Epoch = context.Epoch };
+            var jsonMessage = new JsonMessage { IsTableSync = true, Epoch = context.Epoch, Timeline = context.Timeline, TxFinalLsn = context.Lsn };
 
             jsonMessage.TableName = context.Table.TableName;
             jsonMessage.SchemaName = context.Table.SchemaName;
@@ -240,7 +249,7 @@ namespace PgOutput2Json
             var value = new StringBuilder(256);
             var values = new List<string?>(100);
 
-            var row = new ChangeRow { ChangeType = RowChangeType.Copy, Table = context.RowTable, IsTableSync = true, Epoch = context.Epoch };
+            var row = new ChangeRow { ChangeType = RowChangeType.Copy, Table = context.RowTable, IsTableSync = true, Epoch = context.Epoch, Timeline = context.Timeline, TxFinalLsn = context.Lsn };
 
             while (context.Chunks.TryDequeue(out var chunk))
             {
@@ -297,11 +306,13 @@ namespace PgOutput2Json
             jsonMessage.PartitionKolValue.Clear();
 
             jsonMessage.Json.Append("{\"c\":\"C\"");
-            jsonMessage.Json.Append(",\"w\":0");
+            jsonMessage.Json.Append(",\"w\":");
+            jsonMessage.Json.Append(context.Lsn);
             jsonMessage.Json.Append(",\"n\":0");
             jsonMessage.Json.Append(",\"e\":");
             jsonMessage.Json.Append(context.Epoch);
-            jsonMessage.Json.Append(",\"tl\":0");
+            jsonMessage.Json.Append(",\"tl\":");
+            jsonMessage.Json.Append(context.Timeline);
 
             if (context.JsonOptions.WriteTableNames)
             {

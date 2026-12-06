@@ -65,6 +65,41 @@ namespace PgOutput2Json.IntegrationTests
             return rows;
         }
 
+        /// <summary>
+        /// Applies the messages of a table the way ClickHouse does: per row, the one with the highest key (e, tl, w, n)
+        /// is kept, whatever the order they were published in; of equal keys the last one.
+        /// </summary>
+        private static Dictionary<int, string> ApplyByKey(IEnumerable<PublishedMessage> messages, string table)
+        {
+            var rows = new Dictionary<int, ((uint, uint, ulong, ulong) Key, string? Value)>();
+
+            void Set(int id, (uint, uint, ulong, ulong) key, string? value)
+            {
+                if (!rows.TryGetValue(id, out var row) || key.CompareTo(row.Key) >= 0) rows[id] = (key, value);
+            }
+
+            foreach (var message in messages.Where(m => m.Table == table))
+            {
+                using var json = JsonDocument.Parse(message.Json);
+
+                var root = json.RootElement;
+                var key = (message.Epoch, message.Timeline, message.TxFinalLsn, message.MessageNo);
+
+                // a delete, or an update that changed the key, deletes the old key
+                if (root.TryGetProperty("k", out var oldKey))
+                {
+                    Set(oldKey.GetProperty("id").GetInt32(), key, null);
+                }
+
+                if (root.GetProperty("c").GetString() != "D")
+                {
+                    Set(root.GetProperty("r").GetProperty("id").GetInt32(), key, root.GetProperty("r").GetProperty("v").GetString()!);
+                }
+            }
+
+            return rows.Where(x => x.Value.Value != null).ToDictionary(x => x.Key, x => x.Value.Value!);
+        }
+
         private static async Task<Dictionary<int, string>> ReadTableAsync(string table)
         {
             var rows = new Dictionary<int, string>();
@@ -744,6 +779,68 @@ namespace PgOutput2Json.IntegrationTests
             // the sync slot of the first copy sends the deletes and the key change after the second copy:
             // no row of the first copy stays at the output
             AssertSameRows(await ReadTableAsync("ts_stop"), Apply(publisher.Messages, "public.ts_stop"), "ts_stop");
+
+            // also by the keys: the copied rows have the key of the slot's position, so those changes, older than the
+            // second copy, still come after its rows
+            AssertSameRows(await ReadTableAsync("ts_stop"), ApplyByKey(publisher.Messages, "public.ts_stop"), "ts_stop by key");
+        }
+
+        /// <summary>
+        /// The sync slot of a table in "copied" is gone, as after a failover to a standby that did not have it: the table
+        /// is copied again from a new slot. Its changes since the rows published before were not streamed by anyone, so
+        /// they are only in the new copy, whose rows must replace the older ones also at an output that keeps the row with
+        /// the highest key. A row deleted in the meantime stays at the output: nothing sends its delete.
+        /// </summary>
+        [TestMethod]
+        public async Task Lost_sync_slot_should_copy_again_with_rows_that_replace_the_published_ones()
+        {
+            await Db.ExecuteAsync(@"
+                CREATE TABLE ts_lost (id int PRIMARY KEY, v text);
+                INSERT INTO ts_lost VALUES (1, 'a'), (2, 'b'), (3, 'c');
+                CREATE PUBLICATION ts_lost_pub FOR TABLE ts_lost;");
+
+            await Db.CreateSlotAsync("ts_lost_slot");
+
+            var publisher = new CollectingPublisherFactory();
+
+            await using (new RunningListener(CreateBuilder("ts_lost", publisher)))
+            {
+                await Wait.UntilAsync(async () => await Db.TableStatesAsync("ts_lost_slot") == "public.ts_lost:ready", "the table ready");
+
+                await Db.ExecuteAsync("UPDATE ts_lost SET v = 'streamed' WHERE id IN (1, 2)");
+
+                await Wait.UntilAsync(() => publisher.Messages.Count(m => m.Json.Contains("streamed")) == 2, "the streamed updates");
+            }
+
+            // the state as a standby has it after a failover: "copied", from before the sync was handed over, without the slot
+            await Db.ExecuteAsync(@"
+                UPDATE ts_lost SET v = 'while down' WHERE id = 1;
+                DELETE FROM ts_lost WHERE id = 2;
+                UPDATE pgoutput2json.table_sync_state SET state = 'copied' WHERE slot_name = 'ts_lost_slot';");
+
+            Assert.AreEqual(0L, await CountSyncSlotsAsync("ts_lost"));
+
+            var before = publisher.Messages.Count;
+
+            await using (new RunningListener(CreateBuilder("ts_lost", publisher)))
+            {
+                await Wait.UntilAsync(async () => await Db.TableStatesAsync("ts_lost_slot") == "public.ts_lost:ready", "the table ready again");
+                await Wait.UntilAsync(async () => await CountSyncSlotsAsync("ts_lost") == 0, "the sync slot dropped");
+            }
+
+            var messages = publisher.Messages;
+
+            // copied again: the rows that are there (row 1 in another place since its updates), none of the changes from
+            // the main stream, which skipped the table
+            CollectionAssert.AreEquivalent(new[] { "C[1]", "C[3]" }, Describe(messages.Skip(before)).Split(' '));
+
+            // the new copy's rows come after everything published before, by their keys too
+            var expected = await ReadTableAsync("ts_lost");
+
+            expected[2] = "streamed";
+
+            AssertSameRows(expected, Apply(messages, "public.ts_lost"), "ts_lost");
+            AssertSameRows(expected, ApplyByKey(messages, "public.ts_lost"), "ts_lost by key");
         }
 
         [TestMethod]

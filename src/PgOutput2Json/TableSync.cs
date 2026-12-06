@@ -320,8 +320,9 @@ namespace PgOutput2Json
                     : null;
 
                 // copies the table from a snapshot; after an error the copy continues with the chunks that were not
-                // confirmed, with new publishers, as long as the snapshot can be imported
-                async Task CopyAsync(string snapshotName)
+                // confirmed, with new publishers, as long as the snapshot can be imported. The rows get the key of the
+                // position the slot streams from after the copy, so that every change it sends comes after them
+                async Task CopyAsync(string snapshotName, ulong slotLsn)
                 {
                     _logger?.LogInformation("Copying table {Table}, RowFilter: {RowFilter}", table.TableName, table.RowFilter);
 
@@ -340,6 +341,8 @@ namespace PgOutput2Json
                                                              _dataSource,
                                                              _jsonOptions,
                                                              Lineage.Epoch,
+                                                             Lineage.GetTimeline(slotLsn),
+                                                             slotLsn,
                                                              table,
                                                              snapshotName,
                                                              progress,
@@ -379,13 +382,14 @@ namespace PgOutput2Json
                     // a new snapshot, and then the slot sends its changes from before that snapshot, since the snapshot
                     // of the first copy. They are older than the copied rows, and the output applies them over those:
                     // a row the first copy published, and that was deleted since, is deleted. Without the slot, the
-                    // second copy would leave it at the output.
+                    // second copy would leave it at the output. The copied rows get the slot's position, not one of the
+                    // new snapshot, so that those changes still come after them.
                     _logger?.LogInformation("Copying table {Table} again, then streaming its changes from slot {Slot} from {Lsn}",
                         table.TableName, slotName, new NpgsqlLogSequenceNumber(slotPosition.Value));
 
                     await using (var snapshot = await ExportSnapshotAsync(token).ConfigureAwait(false))
                     {
-                        await CopyAsync(snapshot.Name).ConfigureAwait(false);
+                        await CopyAsync(snapshot.Name, slotPosition.Value).ConfigureAwait(false);
                     }
 
                     slot = new PgOutputReplicationSlot(slotName);
@@ -407,7 +411,7 @@ namespace PgOutput2Json
                                                                                  cancellationToken: token)
                         .ConfigureAwait(false);
 
-                    await CopyAsync(created.SnapshotName!).ConfigureAwait(false);
+                    await CopyAsync(created.SnapshotName!, (ulong)created.ConsistentPoint).ConfigureAwait(false);
 
                     slot = created;
                     position = (ulong)created.ConsistentPoint;

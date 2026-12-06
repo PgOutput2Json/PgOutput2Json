@@ -42,8 +42,9 @@ namespace PgOutput2Json.IntegrationTests
                             $"{c.Name}:{c.TypeId}:{c.TypeModifier}{(c.TypeName != null ? ":" + c.TypeName : "")}{(c.IsKey ? ":key" : "")}{(c.IsPartitionKey ? ":partition" : "")}")));
                     }
 
+                    // a copied row has the key of the sync slot's position with message number 0, and no commit time
                     var position = row.ChangeType == RowChangeType.Copy
-                        ? (row.TxFinalLsn == 0 && row.MessageNo == 0 && row.CommitTimestamp == default ? "" : " position!")
+                        ? (row.TxFinalLsn > 0 && row.Timeline > 0 && row.MessageNo == 0 && row.CommitTimestamp == default ? "" : " wrong position!")
                         : (row.TxFinalLsn > 0 && row.MessageNo > 0 && row.CommitTimestamp != default && row.ServerClock != default ? "" : " no position!");
 
                     owner._lines.Enqueue($"{row.ChangeType} {row.Table.Name}"
